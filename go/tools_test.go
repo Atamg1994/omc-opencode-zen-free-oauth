@@ -17,7 +17,7 @@ func TestNormalizeToolsAddsTheCoreTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := toolNames(chat["tools"].([]any))
-	for _, core := range []string{"bash", "edit", "glob", "grep", "read", "shell"} {
+	for _, core := range []string{"bash", "edit", "glob", "grep", "read", "shell", "write"} {
 		if !names[core] {
 			t.Fatalf("core tool %q missing from %v", core, names)
 		}

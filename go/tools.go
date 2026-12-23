@@ -25,6 +25,7 @@ var coreTools = []struct{ name, parameter string }{
 	{"grep", "pattern"},
 	{"read", "path"},
 	{"shell", "command"},
+	{"write", "path"},
 }
 
 // toolPolicy is what the agent declared and how its names were mapped to the
@@ -39,7 +40,7 @@ type toolPolicy struct {
 
 // coreToolNames are the five stand-ins OpenCode 2 expects a request to carry.
 // An agent's own tool of the same name is left as it is.
-var coreToolNames = map[string]bool{"bash": true, "edit": true, "glob": true, "grep": true, "read": true, "shell": true}
+var coreToolNames = map[string]bool{"bash": true, "edit": true, "glob": true, "grep": true, "read": true, "shell": true, "write": true}
 
 // normalizeTools makes the request the one Zen serves: the five core tools are
 // present, and every agent tool is sent under a neutral alias (tool_0, tool_1,

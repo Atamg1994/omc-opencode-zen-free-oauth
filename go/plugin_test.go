@@ -712,7 +712,7 @@ func TestPrepareRequestSendsOpenCodesIdentity(t *testing.T) {
 	}
 	tools, _ := sent["tools"].([]any)
 	names := toolNames(tools)
-	for _, core := range []string{"bash", "edit", "glob", "grep", "read", "shell"} {
+	for _, core := range []string{"bash", "edit", "glob", "grep", "read", "shell", "write"} {
 		if !names[core] {
 			t.Fatalf("core tool %q missing from %v", core, names)
 		}
