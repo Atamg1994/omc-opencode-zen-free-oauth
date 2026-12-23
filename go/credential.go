@@ -574,8 +574,10 @@ const (
 	deviceCodeEndpoint  = consoleBaseURL + "/auth/device/code"
 	deviceTokenEndpoint = consoleBaseURL + "/auth/device/token"
 	refreshEndpoint     = deviceTokenEndpoint
-	// refreshClientID is the client id OpenCode's own device flow uses.
-	refreshClientID = "opencode-cli"
+	// refreshClientID is the client id OpenCode Desktop 2.6.7 uses for its
+	// device flow and token refresh.
+	refreshClientID = "opencode-desktop"
+	legacyClientID  = "opencode-cli"
 )
 
 var (
@@ -598,23 +600,10 @@ func refreshCredentialToken(sender httpSender, c credential) (credential, error)
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", c.Refresh)
-	form.Set("client_id", refreshClientID)
 	headers := http.Header{
 		"Accept":       {"application/json"},
 		"Content-Type": {"application/x-www-form-urlencoded"},
 		"User-Agent":   {userAgent(currentVersion(sender))},
-	}
-	resp, err := sender.Do(pluginapi.HTTPRequest{
-		Method:  http.MethodPost,
-		URL:     refreshEndpoint,
-		Headers: headers,
-		Body:    []byte(form.Encode()),
-	})
-	if err != nil {
-		return credential{}, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return credential{}, fmt.Errorf("token refresh refused with HTTP %d", resp.StatusCode)
 	}
 	var token struct {
 		AccessToken  string `json:"access_token"`
@@ -622,8 +611,41 @@ func refreshCredentialToken(sender httpSender, c credential) (credential, error)
 		ExpiresIn    int64  `json:"expires_in"`
 		ExpiresAt    int64  `json:"expires_at"`
 	}
-	if json.Unmarshal(resp.Body, &token) != nil || strings.TrimSpace(token.AccessToken) == "" {
-		return credential{}, errors.New("invalid token refresh answer")
+	var lastErr error
+	refreshed := false
+	for _, clientID := range []string{refreshClientID, legacyClientID} {
+		form.Set("client_id", clientID)
+		resp, err := sender.Do(pluginapi.HTTPRequest{
+			Method:  http.MethodPost,
+			URL:     refreshEndpoint,
+			Headers: headers,
+			Body:    []byte(form.Encode()),
+		})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("token refresh refused with HTTP %d", resp.StatusCode)
+			continue
+		}
+		token = struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+			ExpiresIn    int64  `json:"expires_in"`
+			ExpiresAt    int64  `json:"expires_at"`
+		}{}
+		if json.Unmarshal(resp.Body, &token) == nil && strings.TrimSpace(token.AccessToken) != "" {
+			refreshed = true
+			break
+		}
+		lastErr = errors.New("invalid token refresh answer")
+	}
+	if !refreshed {
+		if lastErr == nil {
+			lastErr = errors.New("token refresh failed")
+		}
+		return credential{}, lastErr
 	}
 	next := c
 	next.Type = "oauth"

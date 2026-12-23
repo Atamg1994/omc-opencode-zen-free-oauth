@@ -158,7 +158,7 @@ func TestExpiredTokenIsRefreshedAndWrittenBack(t *testing.T) {
 			}
 			if !strings.Contains(string(req.Body), "grant_type=refresh_token") ||
 				!strings.Contains(string(req.Body), "refresh_token=oc_refresh_1") ||
-				!strings.Contains(string(req.Body), "client_id=opencode-cli") {
+				!strings.Contains(string(req.Body), "client_id=opencode-desktop") {
 				t.Fatalf("refresh body = %s", req.Body)
 			}
 			return jsonReply(200, `{"access_token":"oc_new_access","refresh_token":"oc_refresh_2","expires_in":3600}`), nil

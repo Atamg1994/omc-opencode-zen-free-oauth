@@ -78,7 +78,7 @@ func startLoginWithSender(req pluginapi.AuthLoginStartRequest, sender httpSender
 		}
 	}
 	state := loginState(expires, nonce)
-	url := firstNonEmpty(device.VerificationURIComplete, device.VerificationURI)
+	url := withReturnWindow(absoluteSignInURL(firstNonEmpty(device.VerificationURIComplete, device.VerificationURI)))
 	if url == "" {
 		return out, errors.New("OpenCode sign-in returned no verification URL")
 	}
@@ -100,6 +100,47 @@ func startLoginWithSender(req pluginapi.AuthLoginStartRequest, sender httpSender
 			"interval":     device.Interval,
 		},
 	}, nil
+}
+
+// absoluteSignInURL turns the device flow's verification link into the full
+// https URL the panel opens. OpenCode Console answers a path such as
+// /console/device?user_code=..., which is relative to opencode.ai.
+func absoluteSignInURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://") {
+		return raw
+	}
+	if strings.HasPrefix(raw, "/") {
+		return "https://opencode.ai" + raw
+	}
+	return consoleBaseURL + "/" + raw
+}
+
+// withReturnWindow adds the desktop client's return_window parameter, a
+// 28-character base62 token that makes the browser sign-in page return to the
+// calling window. An existing parameter is kept as the server sent it.
+func withReturnWindow(raw string) string {
+	if raw == "" || strings.Contains(raw, "return_window=") {
+		return raw
+	}
+	buf := make([]byte, 28)
+	if _, err := rand.Read(buf); err != nil {
+		for i := range buf {
+			buf[i] = byte(i * 13)
+		}
+	}
+	token := make([]byte, len(buf))
+	for i, b := range buf {
+		token[i] = base62[int(b)%len(base62)]
+	}
+	sep := "?"
+	if strings.Contains(raw, "?") {
+		sep = "&"
+	}
+	return raw + sep + "return_window=" + string(token)
 }
 
 // deviceCodeResponse is OpenCode Console's answer to a device authorization

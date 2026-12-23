@@ -238,11 +238,11 @@ func TestDeviceFlowSignsInWithoutOpenCode(t *testing.T) {
 		case strings.HasPrefix(req.URL, versionURL):
 			return jsonReply(404, `{}`), nil
 		case req.URL == deviceCodeEndpoint:
-			if req.Method != http.MethodPost || !strings.Contains(string(req.Body), `"client_id":"opencode-cli"`) ||
+			if req.Method != http.MethodPost || !strings.Contains(string(req.Body), `"client_id":"opencode-desktop"`) ||
 				!strings.Contains(string(req.Body), `"supports_org_scope":true`) {
 				t.Fatalf("device code request = %+v body=%s", req, req.Body)
 			}
-			return jsonReply(200, `{"device_code":"dev-123","user_code":"ABCD-EFGH","verification_uri_complete":"https://opencode.ai/console/device?code=ABCD-EFGH","interval":1,"expires_in":600}`), nil
+			return jsonReply(200, `{"device_code":"dev-123","user_code":"ABCD-EFGH","verification_uri":"/console/device","verification_uri_complete":"/console/device?user_code=ABCD-EFGH&client_id=opencode-desktop","interval":1,"expires_in":600}`), nil
 		case req.URL == deviceTokenEndpoint:
 			tokenCalls++
 			if !strings.Contains(string(req.Body), `"device_code":"dev-123"`) ||
@@ -266,7 +266,8 @@ func TestDeviceFlowSignsInWithoutOpenCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if start.URL != "https://opencode.ai/console/device?code=ABCD-EFGH" || start.Metadata["user_code"] != "ABCD-EFGH" {
+	const wantPrefix = "https://opencode.ai/console/device?user_code=ABCD-EFGH&client_id=opencode-desktop&return_window="
+	if !strings.HasPrefix(start.URL, wantPrefix) || len(start.URL) != len(wantPrefix)+28 || start.Metadata["user_code"] != "ABCD-EFGH" {
 		t.Fatalf("start = %+v", start)
 	}
 	first, err := pollLoginWithSender(pluginapi.AuthLoginPollRequest{State: start.State}, sender)
