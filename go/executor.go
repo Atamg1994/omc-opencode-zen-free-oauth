@@ -53,9 +53,9 @@ type requestPlan struct {
 // project ids, and its headers in its own order.
 func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPlan, error) {
 	var plan requestPlan
-	c, err := readCredential(req.StorageJSON)
+	c, err := resolveCredential(req.StorageJSON, sender)
 	if err != nil {
-		return plan, pluginabi.NewError("invalid_auth", "invalid OpenCode Zen Free credential", 401)
+		return plan, pluginabi.NewError("invalid_auth", "invalid OpenCode Zen credential", 401)
 	}
 	model := trimModelPrefix(strings.TrimSpace(req.Model))
 	if model == "" {
@@ -65,7 +65,7 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	if err != nil {
 		return plan, pluginabi.NewError("invalid_request", err.Error(), 400)
 	}
-	m, ok := findModel(sender, model)
+	m, ok := findModel(sender, model, c.accessToken())
 	if !ok {
 		return plan, pluginabi.NewError("unknown_model", unknownModelMessage(model), 400)
 	}
@@ -76,7 +76,6 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	// The ids are read from the agent's own prompt before OpenCode's block is
 	// added, so a block this plugin wrote never becomes the agent's own answer.
 	session := sessionID(req.Headers, chat)
-	project := projectID(req.Headers, chat)
 	addEnvironment(chat)
 	chat["stream"] = true
 	options, _ := chat["stream_options"].(map[string]any)
@@ -91,19 +90,13 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 		return plan, pluginabi.NewError("invalid_request", "invalid chat completion request", 400)
 	}
 	version := currentVersion(sender)
-	b3, traceparent := traceHeaders(session)
 	headers := http.Header{
-		"Authorization":         {"Bearer " + c.Access},
-		"Content-Type":          {"application/json"},
-		"User-Agent":            {userAgent(version)},
-		"B3":                    {b3},
-		"Traceparent":           {traceparent},
-		"X-Opencode-Client":     {"cli"},
-		"X-Opencode-Project":    {project},
-		"X-Opencode-Session":    {session},
-		"X-Opencode-Session-Id": {session},
-		"X-Session-Affinity":    {session},
-		"X-Session-Id":          {session},
+		"Authorization":      {"Bearer " + c.accessToken()},
+		"Content-Type":       {"application/json"},
+		"User-Agent":         {userAgent(version)},
+		"X-Opencode-Client":  {"desktop"},
+		"X-Opencode-Session": {session},
+		"Accept":             {"*/*"},
 	}
 	return requestPlan{
 		HTTP:       pluginapi.HTTPRequest{Method: "POST", URL: zenChatBase + zenChatPath, Headers: headers, Body: body},
@@ -287,6 +280,16 @@ func (p *streamPump) first(ready chan<- pumpStart) pumpStart {
 	for attempt := 0; attempt < 8 && len(frames) == 0; attempt++ {
 		r, err := readStreamChunk(p.source)
 		if err != nil {
+			if !clientClosed(err) && p.hadOutput() {
+				if next, cerr := p.consume(p.buffer.flush()); cerr == nil {
+					frames = append(frames, next...)
+				}
+				if tail, terr := p.end(); terr == nil && tail != nil {
+					frames = append(frames, tail...)
+				}
+				p.ended = true
+				break
+			}
 			start := pumpStart{err: transportFailure(err)}
 			ready <- start
 			return start
@@ -346,18 +349,47 @@ func (p *streamPump) consume(events []sseFrame) ([][]byte, error) {
 }
 
 // end is what a stream that stopped producing events ends as: the ordinary
-// close when [DONE] was seen, the cut-short stop when the reply said something
-// and no call is unfinished, and an error otherwise.
+// close when [DONE] was seen, otherwise a graceful stop/tool_calls tail. It
+// never returns an error, so an upstream close before [DONE] does not become
+// inference_failed.
 func (p *streamPump) end() ([][]byte, error) {
 	if p.guard.finished {
 		return nil, nil
 	}
-	if tail, err := p.guard.cutShort(); err != nil {
-		return nil, pluginabi.NewError("upstream_error", "OpenCode Zen stream failed: "+err.Error(), 502)
-	} else if tail != nil {
+	if tail, err := p.guard.cutShort(); err == nil && tail != nil {
 		return [][]byte{tail}, nil
 	}
 	return nil, nil
+}
+
+// hadOutput reports a stream that already produced something a client read, or
+// still holds a tool call, and can therefore be ended gracefully.
+func (p *streamPump) hadOutput() bool {
+	return p.guard.said || p.guard.pending() || len(p.guard.openOrder) > 0
+}
+
+// endGracefully flushes the buffer and closes with a stop/tool_calls tail
+// instead of an error.
+func (p *streamPump) endGracefully() bool {
+	if frames, err := p.consume(p.buffer.flush()); err == nil {
+		if !p.deliver(frames) {
+			return false
+		}
+	}
+	if tail, err := p.end(); err == nil {
+		if !p.deliver(tail) {
+			return false
+		}
+	}
+	closeStream(p.target, "")
+	return true
+}
+
+// clientClosed reports an error that is the caller's own cancellation rather
+// than an upstream failure.
+func clientClosed(err error) bool {
+	var e *pluginabi.Error
+	return errors.As(transportFailure(err), &e) && e.HTTPStatus == 499
 }
 
 // deliver forwards complete frames, and reports false when the client's stream
@@ -376,6 +408,17 @@ func (p *streamPump) run() {
 	for {
 		r, err := readStreamChunk(p.source)
 		if err != nil {
+			if !clientClosed(err) {
+				if frames, cerr := p.consume(p.buffer.flush()); cerr == nil {
+					if !p.deliver(frames) {
+						return
+					}
+				}
+				if p.hadOutput() {
+					p.endGracefully()
+					return
+				}
+			}
 			closeHostStreamWith(p.target, streamFailureMessage(err), transportFailure(err))
 			return
 		}

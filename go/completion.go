@@ -366,13 +366,12 @@ func (b *completionBuilder) saidSomething() bool {
 }
 
 // completion is the one answer the chunks add up to, with the tool calls mapped
-// back to the agent's own names.
+// back to the agent's own names. A stream Zen closed before [DONE] still
+// answers when it said something: the finish reason is derived from what was
+// received, so a cut-short reply is not turned into a proxy error.
 func (b *completionBuilder) completion(policy toolPolicy) ([]byte, error) {
 	if !b.saidSomething() {
 		return nil, errNoAnswer
-	}
-	if !b.done {
-		return nil, errIncompleteStream
 	}
 	choices := make([]any, 0, len(b.order))
 	for _, index := range b.order {
@@ -467,11 +466,6 @@ func callFinish(reason string) bool {
 }
 
 var errNoAnswer = errors.New("OpenCode Zen ended without an answer")
-
-// errIncompleteStream is a reply collapsed for a client that does not stream
-// when Zen closed the stream before its [DONE]. Nothing reached the client yet,
-// so failing lets the caller ask again instead of presenting half an answer.
-var errIncompleteStream = errors.New("OpenCode Zen ended the stream without a completion marker")
 
 // streamRefusal is a refusal carried inside an OK stream, kept with the frame it
 // arrived in so the caller can read Zen's own code from it.
@@ -760,14 +754,12 @@ func (g *streamGuard) finishEvent() []byte {
 	return raw
 }
 
-// cutShort is what a stream Zen closed before [DONE] ends as: an ordinary stop
-// that says it was cut short, when the reply said something and no tool call is
-// unfinished. A reply that said nothing, or left a call unfinished, cannot be
-// ended that way and is an error instead.
+// cutShort is what a stream Zen closed before [DONE] ends as. It never fails:
+// buffered tool calls are flushed under the agent's own names with
+// finish_reason "tool_calls", and text-only replies end with "stop". A stream
+// that closed after nothing at all still emits an empty stop, so the host ends
+// the response with [DONE] instead of an inference_failed error.
 func (g *streamGuard) cutShort() ([]byte, error) {
-	if !g.said || len(g.choices) > 0 {
-		return nil, errors.New("OpenCode Zen ended the stream without a completion marker")
-	}
 	chunk := chatChunk{
 		ID:                firstNonEmpty(g.id, "chatcmpl-"+randomHex(12)),
 		Object:            "chat.completion.chunk",
@@ -776,8 +768,29 @@ func (g *streamGuard) cutShort() ([]byte, error) {
 		SystemFingerprint: g.fingerprint,
 		ServiceTier:       g.tier,
 	}
+	seen := map[int]bool{}
+	for _, index := range g.order {
+		state := g.choices[index]
+		if state == nil {
+			continue
+		}
+		seen[index] = true
+		delta := g.complete(state, index, nil)
+		finish := "stop"
+		if len(delta.ToolCalls) > 0 || delta.FunctionCall != nil {
+			finish = "tool_calls"
+		} else {
+			note := cutShortNote
+			if g.wrote[index] {
+				note = "\n\n" + note
+			}
+			delta.Content = appendStreamNote(delta.Content, note)
+		}
+		chunk.Choices = append(chunk.Choices, chatChoice{Index: index, Delta: delta, FinishReason: &finish})
+	}
+	g.choices = map[int]*streamChoice{}
 	for _, index := range g.openOrder {
-		if !g.open[index] {
+		if seen[index] || !g.open[index] {
 			continue
 		}
 		content := cutShortNote
@@ -792,13 +805,27 @@ func (g *streamGuard) cutShort() ([]byte, error) {
 		})
 	}
 	if len(chunk.Choices) == 0 {
-		return nil, nil
+		stop := "stop"
+		chunk.Choices = append(chunk.Choices, chatChoice{
+			Index:        0,
+			Delta:        &chatDelta{Role: "assistant"},
+			FinishReason: &stop,
+		})
 	}
 	raw, err := json.Marshal(chunk)
 	if err != nil {
 		return nil, err
 	}
 	return raw, nil
+}
+
+// appendStreamNote appends text to a streamed delta's content, whatever shape
+// the content arrived in.
+func appendStreamNote(content json.RawMessage, note string) json.RawMessage {
+	if existing := contentText(content); existing != "" {
+		return json.RawMessage(strconv.Quote(existing + "\n\n" + note))
+	}
+	return json.RawMessage(strconv.Quote(note))
 }
 
 // pending reports a tool call still being assembled.

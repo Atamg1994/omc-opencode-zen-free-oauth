@@ -31,7 +31,7 @@ func TestRegistrationContract(t *testing.T) {
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
 		t.Fatalf("logo = %q", meta.Logo)
 	}
-	if len(meta.ConfigFields) != 3 {
+	if len(meta.ConfigFields) != 4 {
 		t.Fatalf("config fields = %+v", meta.ConfigFields)
 	}
 	for _, field := range meta.ConfigFields {
@@ -80,6 +80,8 @@ func TestAuthIdentifierPublishesOneEntry(t *testing.T) {
 }
 
 func TestLoginRPCIsWired(t *testing.T) {
+	resetPluginState()
+	writeTestAuthFile(t, `{"opencode":{"type":"oauth","access":"oc_rpc_access","refresh":"oc_rpc_refresh","expires":4102444800000}}`)
 	start, err := handleMethod("auth.login.start", mustJSON(t, map[string]any{"Provider": credentialProvider}))
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +101,9 @@ func TestLoginRPCIsWired(t *testing.T) {
 }
 
 func TestParseAuthReadsPersistedFile(t *testing.T) {
-	body := []byte(`{"type":"opencode-zen-free","access":"public"}`)
-	req, _ := json.Marshal(pluginapi.AuthParseRequest{Provider: credentialProvider, FileName: "opencode-zen-free-public.json", RawJSON: body})
+	resetPluginState()
+	body := []byte(`{"type":"opencode-zen-free","access":"oc_persisted_access","refresh":"oc_persisted_refresh","expires":4102444800000}`)
+	req, _ := json.Marshal(pluginapi.AuthParseRequest{Provider: credentialProvider, FileName: "opencode-zen-personal.json", RawJSON: body})
 	out, err := handleMethod("auth.parse", req)
 	if err != nil {
 		t.Fatal(err)
@@ -109,11 +112,11 @@ func TestParseAuthReadsPersistedFile(t *testing.T) {
 	if !resp.Handled || resp.Auth.Provider != credentialProvider {
 		t.Fatalf("parse = %+v", resp)
 	}
-	if resp.Auth.ID != "opencode-zen-free-public.json" || resp.Auth.Label != authLabel {
+	if resp.Auth.ID != "opencode-zen-personal.json" || resp.Auth.Label != authLabel {
 		t.Fatalf("auth = %+v", resp.Auth)
 	}
 	var c credential
-	if json.Unmarshal(resp.Auth.StorageJSON, &c) != nil || c.Access != publicKey {
+	if json.Unmarshal(resp.Auth.StorageJSON, &c) != nil || c.Access != "oc_persisted_access" || c.Refresh != "oc_persisted_refresh" {
 		t.Fatalf("credential = %+v", c)
 	}
 }
@@ -125,7 +128,9 @@ func TestParseAuthReadsPersistedFile(t *testing.T) {
 func TestParseAuthPreservesManagementFields(t *testing.T) {
 	persisted := map[string]any{
 		"type":            credentialProvider,
-		"access":          publicKey,
+		"access":          "oc_persisted_access",
+		"refresh":         "oc_persisted_refresh",
+		"expires":         float64(4102444800000),
 		"oauth_provider":  "stale-entry",
 		"note":            "work account",
 		"prefix":          "o",
@@ -149,8 +154,8 @@ func TestParseAuthPreservesManagementFields(t *testing.T) {
 	if err := json.Unmarshal(body, &want); err != nil {
 		t.Fatal(err)
 	}
-	credentialKeys := map[string]bool{"access": true}
-	resp := parseAuth(pluginapi.AuthParseRequest{Provider: credentialProvider, FileName: authFileName, RawJSON: body})
+	credentialKeys := map[string]bool{"access": true, "refresh": true, "expires": true}
+	resp := parseAuth(pluginapi.AuthParseRequest{Provider: credentialProvider, FileName: "opencode-zen-personal.json", RawJSON: body})
 	if !resp.Handled {
 		t.Fatal("credential not recognized")
 	}
@@ -186,9 +191,10 @@ func TestParseAuthPreservesManagementFields(t *testing.T) {
 }
 
 func TestParseAuthRejectsForeignFiles(t *testing.T) {
+	resetPluginState()
 	cases := []string{
-		`{"type":"workbuddy","access":"public"}`,
-		`{"type":"opencode-zen-free","access":"personal"}`,
+		`{"type":"workbuddy","access":"oc_some_access"}`,
+		`{"type":"opencode-zen-free","access":"public"}`,
 		`{"type":"opencode-zen-free"}`,
 		`not json`,
 	}

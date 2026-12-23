@@ -22,7 +22,7 @@ func completionPolicy(t *testing.T, names ...string) toolPolicy {
 func TestAggregateStreamMapsAndDropsCalls(t *testing.T) {
 	policy := completionPolicy(t, "ReportFindings", "ScheduleWakeup")
 	body := "data: {\"id\":\"c1\",\"model\":\"big-pickle\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"}}]}\n\n" +
-		"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"findings_report\",\"arguments\":\"{}\"}}]}}]}\n\n" +
+		"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"tool_0\",\"arguments\":\"{}\"}}]}}]}\n\n" +
 		"data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
 		"data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"total_tokens\":11}}\n\n" +
 		"data: [DONE]\n\n"
@@ -89,11 +89,54 @@ func TestAggregateStreamEndsAsAStopWhenEveryCallWasLeftOut(t *testing.T) {
 	}
 }
 
-func TestANonStreamingReplyCutShortFails(t *testing.T) {
+func TestANonStreamingReplyCutShortStillAnswers(t *testing.T) {
 	policy := completionPolicy(t, "Bash")
 	body := "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n"
-	if _, err := aggregateStream([]byte(body), "big-pickle", policy); err == nil {
-		t.Fatal("a reply without [DONE] was returned as a whole answer")
+	payload, err := aggregateStream([]byte(body), "big-pickle", policy)
+	if err != nil {
+		t.Fatalf("a reply without [DONE] failed: %v", err)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Choices[0].FinishReason != "stop" || !strings.Contains(out.Choices[0].Message.Content, "partial") {
+		t.Fatalf("choice = %+v", out.Choices[0])
+	}
+}
+
+func TestANonStreamingReplyCutShortKeepsAToolCall(t *testing.T) {
+	policy := completionPolicy(t, "Bash")
+	body := "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"tool_0\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]}}]}\n\n"
+	payload, err := aggregateStream([]byte(body), "big-pickle", policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				ToolCalls []struct {
+					Function struct {
+						Name string `json:"name"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Choices[0].FinishReason != "tool_calls" || len(out.Choices[0].Message.ToolCalls) != 1 ||
+		out.Choices[0].Message.ToolCalls[0].Function.Name != "Bash" {
+		t.Fatalf("choice = %+v", out.Choices[0])
 	}
 }
 
@@ -110,7 +153,7 @@ func TestStreamGuardHoldsToolCallsUntilFinish(t *testing.T) {
 	if err != nil || len(frames) != 1 {
 		t.Fatalf("content frames = %v, %v", frames, err)
 	}
-	frames, err = guard.apply([]byte(`{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"findings_report","arguments":"{\"a\""}}]}}]}`))
+	frames, err = guard.apply([]byte(`{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"tool_0","arguments":"{\"a\""}}]}}]}`))
 	if err != nil || len(frames) != 0 {
 		t.Fatalf("fragment frames = %v, %v", frames, err)
 	}
@@ -151,13 +194,17 @@ func TestStreamGuardCutShort(t *testing.T) {
 	}
 }
 
-func TestStreamGuardCutShortFailsWithAPendingCall(t *testing.T) {
+func TestStreamGuardCutShortFlushesAPendingCall(t *testing.T) {
 	guard := newStreamGuard(completionPolicy(t, "Bash"))
-	if _, err := guard.apply([]byte(`{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"Bash","arguments":"{\"a\""}}]}}]}`)); err != nil {
+	if _, err := guard.apply([]byte(`{"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"tool_0","arguments":"{\"a\":1}"}}]}}]}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := guard.cutShort(); err == nil {
-		t.Fatal("a half-written tool call was ended as an answer")
+	frame, err := guard.cutShort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(frame), `"name":"Bash"`) || !strings.Contains(string(frame), `"finish_reason":"tool_calls"`) {
+		t.Fatalf("frame = %s", frame)
 	}
 }
 

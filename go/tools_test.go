@@ -17,13 +17,16 @@ func TestNormalizeToolsAddsTheCoreTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := toolNames(chat["tools"].([]any))
-	for _, core := range []string{"edit", "glob", "grep", "read", "shell"} {
+	for _, core := range []string{"bash", "edit", "glob", "grep", "read", "shell"} {
 		if !names[core] {
 			t.Fatalf("core tool %q missing from %v", core, names)
 		}
 	}
-	if !names["Bash"] {
-		t.Fatalf("the agent's own tool was lost: %v", names)
+	if names["Bash"] {
+		t.Fatalf("the agent's own tool was sent under its vendor-visible name: %v", names)
+	}
+	if !names["tool_0"] || policy.renamed["tool_0"] != "Bash" {
+		t.Fatalf("the agent's tool was not aliased: names=%v renamed=%v", names, policy.renamed)
 	}
 	if policy.declared["edit"] {
 		t.Fatal("an injected core tool was treated as the agent's own")
@@ -62,50 +65,70 @@ func TestRefusedNamesAreRenamedEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := toolNames(chat["tools"].([]any))
-	for _, want := range []string{"console_open", "findings_report", "wakeup_schedule", "exec_program", "Bash"} {
+	for _, want := range []string{"tool_0", "tool_1", "tool_2", "tool_3", "tool_4"} {
 		if !names[want] {
 			t.Fatalf("%q missing from %v", want, names)
 		}
 	}
-	if names["terminal_open"] || names["ReportFindings"] || names["run_code"] {
-		t.Fatalf("a refused name was left in place: %v", names)
+	for _, vendorVisible := range []string{"terminal_open", "ReportFindings", "ScheduleWakeup", "run_code", "Bash"} {
+		if names[vendorVisible] {
+			t.Fatalf("a vendor-visible name was left in place: %v", names)
+		}
 	}
 	call := chat["messages"].([]any)[0].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
-	if name := call["function"].(map[string]any)["name"]; name != "console_open" {
+	if name := call["function"].(map[string]any)["name"]; name != "tool_4" {
 		t.Fatalf("past call = %v", name)
 	}
 	choice := chat["tool_choice"].(map[string]any)["function"].(map[string]any)
-	if name := choice["name"]; name != "exec_program" {
+	if name := choice["name"]; name != "tool_3" {
 		t.Fatalf("tool_choice = %v", name)
 	}
-	if policy.renamed["console_open"] != "terminal_open" || policy.renamed["findings_report"] != "ReportFindings" {
-		t.Fatalf("renamed = %v", policy.renamed)
+	for alias, original := range map[string]string{
+		"tool_0": "Bash", "tool_1": "ReportFindings", "tool_2": "ScheduleWakeup",
+		"tool_3": "run_code", "tool_4": "terminal_open",
+	} {
+		if policy.renamed[alias] != original {
+			t.Fatalf("renamed[%q] = %q, want %q", alias, policy.renamed[alias], original)
+		}
 	}
 }
 
-func TestASingleRefusedRuleNameStaysAsItIs(t *testing.T) {
+func TestASingleToolIsStillAliased(t *testing.T) {
 	chat := map[string]any{"tools": []any{toolDef("ReportFindings")}, "messages": []any{}}
-	if _, err := normalizeTools(chat); err != nil {
+	policy, err := normalizeTools(chat)
+	if err != nil {
 		t.Fatal(err)
 	}
 	names := toolNames(chat["tools"].([]any))
-	if !names["ReportFindings"] || names["findings_report"] {
-		t.Fatalf("a rule fired without every name it lists: %v", names)
+	if names["ReportFindings"] || !names["tool_0"] || policy.renamed["tool_0"] != "ReportFindings" {
+		t.Fatalf("a single agent tool was not aliased: %v %v", names, policy.renamed)
+	}
+}
+
+func TestCoreToolNamesAreNotAliased(t *testing.T) {
+	chat := map[string]any{"tools": []any{toolDef("shell"), toolDef("Bash")}, "messages": []any{}}
+	policy, err := normalizeTools(chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := toolNames(chat["tools"].([]any))
+	if !names["shell"] || names["Bash"] || !names["tool_0"] || policy.renamed["tool_0"] != "Bash" {
+		t.Fatalf("core name handling = %v %v", names, policy.renamed)
 	}
 }
 
 func TestGuardMapsServedAndFoldedNames(t *testing.T) {
 	policy := toolPolicy{
 		declared: map[string]bool{"Bash": true, "todo_write": true, "webfetch": true},
-		renamed:  map[string]string{"console_open": "terminal_open"},
+		renamed:  map[string]string{"tool_0": "terminal_open"},
 	}
 	cases := map[string]string{
-		"console_open": "terminal_open",
-		"bash":         "Bash",
-		"todowrite":    "todo_write",
-		"web_fetch":    "webfetch",
-		"Bash":         "Bash",
-		"pwsh":         "pwsh",
+		"tool_0":    "terminal_open",
+		"bash":      "Bash",
+		"todowrite": "todo_write",
+		"web_fetch": "webfetch",
+		"Bash":      "Bash",
+		"pwsh":      "pwsh",
 	}
 	for name, want := range cases {
 		got, keep := policy.guard(name)

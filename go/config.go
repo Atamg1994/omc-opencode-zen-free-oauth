@@ -9,11 +9,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// defaultOpenCodeVersion is the OpenCode release the client claims to be when
-// its own updater cannot be read. Zen's free tier refuses the exact User-Agent
-// older OpenCode releases sent, so the value is asked of OpenCode's updater at
-// most every six hours and this one is only the floor.
-const defaultOpenCodeVersion = "2.2.5"
+// defaultOpenCodeVersion is the OpenCode Desktop release the client claims to
+// be when its own updater cannot be read. Zen's free tier refuses the exact
+// User-Agent older OpenCode releases sent, so the value is asked of OpenCode's
+// updater at most every six hours and this one is only the floor.
+const defaultOpenCodeVersion = "2.6.7"
 
 // defaultMaxConcurrency matches the reference plugin's own limit. Zen's free
 // tier is shared by every user, so a small per-credential ceiling is the
@@ -27,6 +27,9 @@ type config struct {
 	// cannot be read. A newer release the updater names is used instead; this
 	// value is never downgraded below the one it names.
 	OpenCodeVersion string `yaml:"opencode_version"`
+	// AuthFile is the OpenCode auth.json holding the personal OAuth token. An
+	// empty value searches the standard locations and the CPA auth directory.
+	AuthFile string `yaml:"auth_file"`
 	// ExcludeModels are model ids this plugin never advertises.
 	ExcludeModels []string `yaml:"exclude_models"`
 }
@@ -60,6 +63,7 @@ func configure(raw []byte) error {
 	if c.ExcludeModels, err = cleanModelList(c.ExcludeModels); err != nil {
 		return err
 	}
+	c.AuthFile = strings.TrimSpace(c.AuthFile)
 	configMu.Lock()
 	currentConfig = c
 	configMu.Unlock()
@@ -128,7 +132,7 @@ func cleanVersion(value, field string) (string, error) {
 		return "", fmt.Errorf("invalid opencode-zen-free plugin configuration: %s must not be empty", field)
 	}
 	if !versionLike.MatchString(v) {
-		return "", fmt.Errorf("invalid opencode-zen-free plugin configuration: %s must be a release version such as 2.2.5", field)
+		return "", fmt.Errorf("invalid opencode-zen-free plugin configuration: %s must be a release version such as 2.6.7", field)
 	}
 	return v, nil
 }

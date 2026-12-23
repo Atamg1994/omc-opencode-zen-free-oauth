@@ -90,7 +90,7 @@ func statedDirectory(chat map[string]any) string {
 	return ""
 }
 
-// environmentBlock is OpenCode 2.2.5's own block, word for word, for `dir`. Zen
+// environmentBlock is OpenCode Desktop's own block, word for word, for `dir`. Zen
 // answers the literal placeholder `Working directory: unknown` with a 429, so
 // the block always names a real path.
 func environmentBlock(dir string) string {

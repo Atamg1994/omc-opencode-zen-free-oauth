@@ -3,11 +3,22 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
+
+// callbackSender answers nil when a host gave no callback id (for example a
+// bare RPC test), so flows fall back to local material instead of failing a
+// transport call.
+func callbackSender(id string) httpSender {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	return cpaSender{callbackID: id}
+}
 
 var pluginVersion = "0.1.4"
 
@@ -71,7 +82,8 @@ func registration() any {
 			Logo:             resourceAssetURL(pluginLogo),
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "max_concurrency", Type: pluginapi.ConfigFieldTypeInteger, Default: defaultMaxConcurrency, Description: "Maximum simultaneous requests per credential (default 2). Zen's free tier is shared by every user, so a small ceiling is the neighbourly default."},
-				{Name: "opencode_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultOpenCodeVersion, Description: "OpenCode release the client claims in its User-Agent when OpenCode's updater cannot be read (default 2.2.5). A newer release the updater names is used instead; this value is never downgraded."},
+				{Name: "opencode_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultOpenCodeVersion, Description: "OpenCode Desktop release the client claims in its User-Agent when OpenCode's updater cannot be read (default 2.6.7). A newer release the updater names is used instead; this value is never downgraded."},
+				{Name: "auth_file", Type: pluginapi.ConfigFieldTypeString, Default: "", Description: "Path to OpenCode's auth.json with the personal OAuth token. Empty searches the standard locations (~/.local/share/opencode/auth.json, %USERPROFILE%\\.local\\share\\opencode\\auth.json) and the CPA auth directory."},
 				{Name: "exclude_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Model ids this plugin never advertises. Zen's free list changes; naming an id here keeps CPA from routing it to this credential at all."},
 			},
 		},
@@ -128,7 +140,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return nil, err
 		}
 		setAuthDir(r.Host.AuthDir)
-		v, err := startLogin(r.AuthLoginStartRequest)
+		v, err := startLoginWithSender(r.AuthLoginStartRequest, callbackSender(r.CallbackID))
 		if err != nil {
 			return nil, pluginabi.NewError("auth_error", err.Error(), 400)
 		}
@@ -139,14 +151,14 @@ func handleMethod(method string, raw []byte) (any, error) {
 			return nil, err
 		}
 		setAuthDir(r.Host.AuthDir)
-		return pollLogin(r.AuthLoginPollRequest)
+		return pollLoginWithSender(r.AuthLoginPollRequest, callbackSender(r.CallbackID))
 	case "auth.refresh":
 		var r rpcAuthRefresh
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
 		setAuthDir(r.Host.AuthDir)
-		return refreshCredential(r.AuthRefreshRequest)
+		return refreshCredentialWithSender(r.AuthRefreshRequest, callbackSender(r.CallbackID))
 	case "management.register":
 		return map[string]any{"resources": []map[string]any{
 			{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},

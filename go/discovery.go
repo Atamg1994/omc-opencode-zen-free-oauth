@@ -111,7 +111,7 @@ func currentModels() map[string]zenModel {
 // discover reads Zen's list, the catalog and the docs, and answers the free
 // chat models they describe. A failed listing keeps the last good list (and the
 // bootstrap list when there is none). force skips the reuse window.
-func discover(sender httpSender, force bool) map[string]zenModel {
+func discover(sender httpSender, force bool, access string) map[string]zenModel {
 	ensureStoredModels()
 	zen.mu.Lock()
 	if !force && zen.listed && time.Since(zen.listedAt) < listingTTL {
@@ -123,7 +123,7 @@ func discover(sender httpSender, force bool) map[string]zenModel {
 	zen.mu.Unlock()
 
 	version := currentVersion(sender)
-	listed, err := fetchListing(sender, version)
+	listed, err := fetchListing(sender, version, access)
 	if err != nil {
 		zen.mu.Lock()
 		zen.attempted = time.Now()
@@ -198,13 +198,16 @@ func discover(sender httpSender, force bool) map[string]zenModel {
 	return out
 }
 
-// fetchListing reads Zen's live model list as OpenCode asks it.
-func fetchListing(sender httpSender, version string) ([]listedModel, error) {
+// fetchListing reads Zen's live model list with the same desktop identity the
+// chat request carries and the personal OAuth token.
+func fetchListing(sender httpSender, version, access string) ([]listedModel, error) {
+	session := sessionID(http.Header{"X-Session-Id": {"listing:" + access}}, map[string]any{})
 	headers := http.Header{
-		"Authorization":     {"Bearer " + publicKey},
-		"User-Agent":        {userAgent(version)},
-		"X-Opencode-Client": {"cli"},
-		"Accept":            {"application/json"},
+		"Authorization":      {"Bearer " + access},
+		"User-Agent":         {userAgent(version)},
+		"X-Opencode-Client":  {"desktop"},
+		"X-Opencode-Session": {session},
+		"Accept":             {"*/*"},
 	}
 	status, body, err := fetch(sender, zenBase+"/models", headers)
 	if err != nil {
@@ -235,10 +238,10 @@ func fetch(sender httpSender, target string, headers http.Header) (int, []byte, 
 	return resp.StatusCode, resp.Body, nil
 }
 
-// userAgent is the string OpenCode sends on every protocol:
+// userAgent is the string OpenCode Desktop 2.6.7 sends on every protocol:
 // opencode/<channel>/<version>/<name>.
 func userAgent(version string) string {
-	return "opencode/latest/" + version + "/cli"
+	return "opencode/latest/" + version + "/desktop"
 }
 
 // currentVersion is the OpenCode release this request claims to be. It is the
@@ -283,7 +286,11 @@ func currentVersion(sender httpSender) string {
 // that answers an older version is never taken.
 func latestVersion(sender httpSender, current string) (string, bool) {
 	target := versionURL + "?current=" + url.QueryEscape(current)
-	status, body, err := fetch(sender, target, http.Header{"Accept": {"application/json"}})
+	status, body, err := fetch(sender, target, http.Header{
+		"Accept":            {"*/*"},
+		"User-Agent":        {userAgent(current)},
+		"X-Opencode-Client": {"desktop"},
+	})
 	if err != nil || status < 200 || status >= 300 {
 		return "", false
 	}
@@ -346,13 +353,14 @@ func staticModels() pluginapi.ModelResponse {
 	return modelResponse(offerable(modelSlice(currentModels())))
 }
 
-// modelsForAuth reads the credential's list from Zen. The public credential is
-// the only one, so every credential sees the same list.
+// modelsForAuth reads the credential's list from Zen with the personal OAuth
+// token the credential carries.
 func modelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi.ModelResponse, error) {
-	if _, err := readCredential(req.StorageJSON); err != nil {
+	c, err := resolveCredential(req.StorageJSON, sender)
+	if err != nil {
 		return pluginapi.ModelResponse{}, err
 	}
-	return modelResponse(offerable(modelSlice(discover(sender, false)))), nil
+	return modelResponse(offerable(modelSlice(discover(sender, false, c.accessToken())))), nil
 }
 
 // findModel looks a requested model up by key, case-insensitively. A miss
@@ -361,7 +369,7 @@ func modelsForAuth(req pluginapi.AuthModelRequest, sender httpSender) (pluginapi
 // that still asks for it (CPA may hold a cached list) is answered as an unknown
 // model, which the host reads as a credential-model mismatch and routes
 // elsewhere.
-func findModel(sender httpSender, model string) (zenModel, bool) {
+func findModel(sender httpSender, model, access string) (zenModel, bool) {
 	want := strings.ToLower(strings.TrimSpace(model))
 	if want == "" || modelExcluded(want) {
 		return zenModel{}, false
@@ -374,7 +382,7 @@ func findModel(sender httpSender, model string) (zenModel, bool) {
 		}
 		return zenModel{}, false
 	}
-	if m, ok := look(discover(sender, false)); ok {
+	if m, ok := look(discover(sender, false, access)); ok {
 		return m, true
 	}
 	zen.mu.Lock()
@@ -383,7 +391,7 @@ func findModel(sender httpSender, model string) (zenModel, bool) {
 	stored := zen.stored
 	zen.mu.Unlock()
 	if time.Since(attempted) >= relistAfter {
-		if m, ok := look(discover(sender, true)); ok {
+		if m, ok := look(discover(sender, true, access)); ok {
 			return m, true
 		}
 	}

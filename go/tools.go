@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +19,7 @@ import (
 // described as not available: a call of one the agent does not have reaches the
 // agent like any other unknown tool.
 var coreTools = []struct{ name, parameter string }{
+	{"bash", "command"},
 	{"edit", "path"},
 	{"glob", "pattern"},
 	{"grep", "pattern"},
@@ -27,18 +27,24 @@ var coreTools = []struct{ name, parameter string }{
 	{"shell", "command"},
 }
 
-// toolPolicy is what the agent declared and how a refused name was mapped.
+// toolPolicy is what the agent declared and how its names were mapped to the
+// neutral aliases sent to OpenCode.
 type toolPolicy struct {
 	// declared is the set of names the agent itself offered. The injected core
 	// tools are not part of it: they are stand-ins, not the agent's tools.
 	declared map[string]bool
-	// renamed maps a name sent to Zen back to the agent's own name.
+	// renamed maps an alias sent to OpenCode back to the agent's own name.
 	renamed map[string]string
 }
 
+// coreToolNames are the five stand-ins OpenCode 2 expects a request to carry.
+// An agent's own tool of the same name is left as it is.
+var coreToolNames = map[string]bool{"bash": true, "edit": true, "glob": true, "grep": true, "read": true, "shell": true}
+
 // normalizeTools makes the request the one Zen serves: the five core tools are
-// present, and a name Zen refuses is sent under another name. It answers the
-// policy a reply is read back through.
+// present, and every agent tool is sent under a neutral alias (tool_0, tool_1,
+// ...) so no vendor-side name filter can refuse a tool or an MCP server. The
+// policy maps each alias back to the agent's own name when the reply arrives.
 func normalizeTools(chat map[string]any) (toolPolicy, error) {
 	if raw, present := chat["tools"]; present && raw != nil {
 		if _, ok := raw.([]any); !ok {
@@ -80,7 +86,7 @@ func normalizeTools(chat map[string]any) (toolPolicy, error) {
 		tools = append(tools, coreToolDefinition(core.name, core.parameter))
 	}
 	chat["tools"] = tools
-	return toolPolicy{declared: declared, renamed: renameRefused(chat, declared)}, nil
+	return toolPolicy{declared: declared, renamed: renameAllTools(chat, declared)}, nil
 }
 
 func coreToolDefinition(name, parameter string) map[string]any {
@@ -100,111 +106,30 @@ func coreToolDefinition(name, parameter string) map[string]any {
 	}
 }
 
-// refusedTogether are the tool names Zen's free tier refuses only when every
-// name of the rule is offered, and the name each goes under instead. Each was
-// found by bisecting a real agent's request against Zen.
-var refusedTogether = []struct {
-	names []string
-	as    map[string]string
-}{
-	{
-		names: []string{"ReportFindings", "ScheduleWakeup"},
-		as:    map[string]string{"ReportFindings": "findings_report", "ScheduleWakeup": "wakeup_schedule"},
-	},
-	{
-		names: []string{"subagent_fork"},
-		as:    map[string]string{"subagent_fork": "conversation_delegate"},
-	},
-	{
-		names: []string{"read_image", "working_directory"},
-		as:    map[string]string{"working_directory": "workspace_directory"},
-	},
-	{
-		names: []string{"CreateWorkflow", "GetWorkflowRun"},
-		as:    map[string]string{"CreateWorkflow": "workflow_create", "GetWorkflowRun": "workflow_inspect"},
-	},
-	{
-		names: []string{"AmendWorkflow", "FillWorkflowHole"},
-		as:    map[string]string{"AmendWorkflow": "workflow_amend", "FillWorkflowHole": "workflow_answer"},
-	},
-}
-
-// refusedWords are refused wherever they stand in a name, in any case. The
-// underscore in run_code is needed: exec_program, runCode, run-code and
-// code_run were served.
-var refusedWords = []struct {
-	word *regexp.Regexp
-	as   string
-}{
-	{regexp.MustCompile(`(?i)terminal`), "console"},
-	{regexp.MustCompile(`(?i)run_code`), "exec_program"},
-}
-
-func inCaseOf(found, word string) string {
-	if found == strings.ToUpper(found) {
-		return strings.ToUpper(word)
-	}
-	if first := found[0]; first >= 'A' && first <= 'Z' {
-		parts := strings.Split(word, "_")
-		for i, part := range parts {
-			parts[i] = strings.ToUpper(part[:1]) + part[1:]
-		}
-		return strings.Join(parts, "_")
-	}
-	return word
-}
-
-// servedName is the name a refused tool goes to Zen under, or "" when the name
-// is not refused.
-func servedName(name string, taken map[string]bool) string {
-	for _, rule := range refusedTogether {
-		alias, ok := rule.as[name]
-		if !ok {
-			continue
-		}
-		every := true
-		for _, other := range rule.names {
-			if !taken[other] {
-				every = false
-				break
-			}
-		}
-		if every {
-			return alias
-		}
-	}
-	served := name
-	for _, rule := range refusedWords {
-		served = rule.word.ReplaceAllStringFunc(served, func(found string) string {
-			return inCaseOf(found, rule.as)
-		})
-	}
-	if served != name {
-		return served
-	}
-	return ""
-}
-
-// renameRefused gives each refused tool its served name and answers the served
-// names, each to the agent's own. Past calls and tool_choice are renamed too,
-// so a tool loop stays one conversation the model can follow.
-func renameRefused(chat map[string]any, taken map[string]bool) map[string]string {
-	names := make([]string, 0, len(taken))
-	for name := range taken {
+// renameAllTools gives every agent-declared tool a neutral alias (tool_0,
+// tool_1, ...) and answers the reverse map, each alias to the agent's own
+// name. The five core stand-ins keep their names. Past calls, tool_choice and
+// function_call are renamed too, so a tool loop stays one conversation the
+// model can follow.
+func renameAllTools(chat map[string]any, declared map[string]bool) map[string]string {
+	names := make([]string, 0, len(declared))
+	for name := range declared {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	served := make(map[string]string, len(names))
 	renamed := make(map[string]string, len(names))
+	next := 0
 	for _, name := range names {
-		wanted := servedName(name, taken)
-		if wanted == "" {
+		if coreToolNames[name] {
 			continue
 		}
-		alias := wanted
-		for i := 2; taken[alias] || renamed[alias] != ""; i++ {
-			alias = wanted + "_" + strconv.Itoa(i)
+		alias := "tool_" + strconv.Itoa(next)
+		for declared[alias] || renamed[alias] != "" {
+			next++
+			alias = "tool_" + strconv.Itoa(next)
 		}
+		next++
 		served[name] = alias
 		renamed[alias] = name
 	}
@@ -217,6 +142,7 @@ func renameRefused(chat map[string]any, taken map[string]bool) map[string]string
 		}
 		return name
 	}
+
 	if tools, ok := chat["tools"].([]any); ok {
 		for _, raw := range tools {
 			tool, ok := raw.(map[string]any)

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -21,24 +22,35 @@ import (
 const signInTimeout = 5 * time.Minute
 
 // loginStatePrefix marks a state this plugin minted. The rest of the state is
-// the expiry and a nonce, all of it public: the credential being handed out is
-// the shared public key, so the state protects nothing and only lets the poll
-// recognize its own flow and expire it.
+// the expiry and a nonce; the pending device flow is kept in deviceFlows under
+// the whole state.
 const loginStatePrefix = credentialProvider + "."
 
-// signInPageURL is what the panel opens when a user starts the sign-in. The
-// free tier has no browser page: the first poll already returns the public
-// credential. CPA's OAuth panel nevertheless refuses a plugin flow whose URL is
-// empty ("the plugin did not return complete browser authorization details"),
-// so the plugin names its own explanation of the keyless identity. Opening it is
-// optional; the account is added without leaving the panel.
-const signInPageURL = "https://github.com/omc-community/omc-opencode-zen-free#one-public-identity-no-key"
+// signInPageURL is the fallback sign-in page when no host transport is
+// available to start the OpenCode device flow.
+const signInPageURL = "https://opencode.ai/auth"
 
-// startLogin mints a keyless sign-in. There is no vendor call to make: Zen's
-// free tier accepts one public key, so the flow is complete before the panel
-// asks. The URL points at the plugin's own explanation because the panel
-// requires a non-empty one; the first poll receives the credential.
+// deviceFlow is one pending OpenCode device authorization.
+type deviceFlow struct {
+	deviceCode      string
+	userCode        string
+	verificationURL string
+	interval        time.Duration
+}
+
+var (
+	deviceFlowsMu sync.Mutex
+	deviceFlows   = map[string]deviceFlow{}
+)
+
+// startLogin starts a personal OpenCode sign-in. With a host transport the
+// plugin runs OpenCode's own OAuth device flow, so the host needs no OpenCode
+// install; the poll then receives the personal token and CPA stores it.
 func startLogin(req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
+	return startLoginWithSender(req, nil)
+}
+
+func startLoginWithSender(req pluginapi.AuthLoginStartRequest, sender httpSender) (pluginapi.AuthLoginStartResponse, error) {
 	var out pluginapi.AuthLoginStartResponse
 	if err := loginEntry(req.Provider); err != nil {
 		return out, err
@@ -48,12 +60,160 @@ func startLogin(req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartRe
 		return out, errors.New("cannot generate login state")
 	}
 	expires := time.Now().Add(signInTimeout)
+	if sender == nil {
+		return pluginapi.AuthLoginStartResponse{
+			Provider:  credentialProvider,
+			URL:       signInPageURL,
+			State:     loginState(expires, nonce),
+			ExpiresAt: expires.UTC(),
+		}, nil
+	}
+	device, err := requestDeviceCode(sender)
+	if err != nil {
+		return out, err
+	}
+	if device.ExpiresIn > 0 {
+		if deviceExpiry := time.Now().Add(time.Duration(device.ExpiresIn) * time.Second); deviceExpiry.Before(expires) {
+			expires = deviceExpiry
+		}
+	}
+	state := loginState(expires, nonce)
+	url := firstNonEmpty(device.VerificationURIComplete, device.VerificationURI)
+	if url == "" {
+		return out, errors.New("OpenCode sign-in returned no verification URL")
+	}
+	interval := time.Duration(device.Interval) * time.Second
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	deviceFlowsMu.Lock()
+	deviceFlows[state] = deviceFlow{deviceCode: device.DeviceCode, userCode: device.UserCode, verificationURL: url, interval: interval}
+	deviceFlowsMu.Unlock()
 	return pluginapi.AuthLoginStartResponse{
 		Provider:  credentialProvider,
-		URL:       signInPageURL,
-		State:     loginState(expires, nonce),
+		URL:       url,
+		State:     state,
 		ExpiresAt: expires.UTC(),
+		Metadata: map[string]any{
+			"user_code":    device.UserCode,
+			"instructions": "Enter code: " + device.UserCode,
+			"interval":     device.Interval,
+		},
 	}, nil
+}
+
+// deviceCodeResponse is OpenCode Console's answer to a device authorization
+// request.
+type deviceCodeResponse struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	Interval                int    `json:"interval"`
+	ExpiresIn               int    `json:"expires_in"`
+}
+
+// requestDeviceCode asks OpenCode Console for a device code, exactly as the
+// OpenCode client does.
+func requestDeviceCode(sender httpSender) (deviceCodeResponse, error) {
+	var device deviceCodeResponse
+	body, _ := json.Marshal(map[string]any{"client_id": refreshClientID, "supports_org_scope": true})
+	resp, err := sender.Do(pluginapi.HTTPRequest{
+		Method: http.MethodPost,
+		URL:    deviceCodeEndpoint,
+		Headers: http.Header{
+			"Accept":       {"application/json"},
+			"Content-Type": {"application/json"},
+			"User-Agent":   {userAgent(currentVersion(sender))},
+		},
+		Body: body,
+	})
+	if err != nil {
+		return device, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return device, fmt.Errorf("OpenCode sign-in refused (HTTP %d)", resp.StatusCode)
+	}
+	if json.Unmarshal(resp.Body, &device) != nil || strings.TrimSpace(device.DeviceCode) == "" {
+		return device, errors.New("OpenCode sign-in returned no device code")
+	}
+	return device, nil
+}
+
+// pollDeviceToken checks one device authorization. It reports pending when the
+// user has not approved the code yet.
+func pollDeviceToken(sender httpSender, deviceCode string) (pending bool, c credential, err error) {
+	body, _ := json.Marshal(map[string]any{
+		"grant_type":  "urn:ietf:params:oauth:grant-type:device_code",
+		"device_code": deviceCode,
+		"client_id":   refreshClientID,
+	})
+	resp, err := sender.Do(pluginapi.HTTPRequest{
+		Method: http.MethodPost,
+		URL:    deviceTokenEndpoint,
+		Headers: http.Header{
+			"Accept":       {"application/json"},
+			"Content-Type": {"application/json"},
+			"User-Agent":   {userAgent(currentVersion(sender))},
+		},
+		Body: body,
+	})
+	if err != nil {
+		return false, credential{}, err
+	}
+	var answer struct {
+		AccessToken      string `json:"access_token"`
+		RefreshToken     string `json:"refresh_token"`
+		ExpiresIn        int64  `json:"expires_in"`
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}
+	if json.Unmarshal(resp.Body, &answer) != nil {
+		return false, credential{}, errors.New("OpenCode sign-in returned an invalid answer")
+	}
+	if strings.TrimSpace(answer.AccessToken) != "" {
+		next := credential{Type: "oauth", Access: strings.TrimSpace(answer.AccessToken), Refresh: strings.TrimSpace(answer.RefreshToken)}
+		if answer.ExpiresIn > 0 {
+			next.Expires = time.Now().UnixMilli() + answer.ExpiresIn*1000
+		}
+		return false, next, nil
+	}
+	switch answer.Error {
+	case "authorization_pending", "slow_down":
+		return true, credential{}, nil
+	case "":
+		return false, credential{}, fmt.Errorf("OpenCode sign-in refused (HTTP %d)", resp.StatusCode)
+	default:
+		message := answer.Error
+		if answer.ErrorDescription != "" {
+			message += ": " + answer.ErrorDescription
+		}
+		return false, credential{}, fmt.Errorf("OpenCode sign-in failed: %s", message)
+	}
+}
+
+// fetchAccountEmail reads the signed-in account's email for the credential
+// card. It is best effort: a failure keeps the generic label.
+func fetchAccountEmail(sender httpSender, access string) string {
+	resp, err := sender.Do(pluginapi.HTTPRequest{
+		Method: http.MethodGet,
+		URL:    consoleBaseURL + "/api/user",
+		Headers: http.Header{
+			"Accept":        {"application/json"},
+			"Authorization": {"Bearer " + access},
+			"User-Agent":    {userAgent(currentVersion(sender))},
+		},
+	})
+	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	var user struct {
+		Email string `json:"email"`
+	}
+	if json.Unmarshal(resp.Body, &user) != nil {
+		return ""
+	}
+	return strings.TrimSpace(user.Email)
 }
 
 // loginEntry accepts the entry a panel names. An empty provider is a host that
@@ -105,51 +265,107 @@ func parseLoginState(state string, now time.Time) (time.Time, bool) {
 	return expires, true
 }
 
-// pollLogin answers the public credential on the first poll. The answer is
-// idempotent: a panel that asks again, or a plugin restarted between start and
-// poll, still receives the same credential, because nothing about the flow
-// depends on process state.
+// pollLogin answers the personal OAuth credential from the running device flow,
+// or from a local OpenCode token when a host has no transport.
 func pollLogin(req pluginapi.AuthLoginPollRequest) (pluginapi.AuthLoginPollResponse, error) {
+	return pollLoginWithSender(req, nil)
+}
+
+func pollLoginWithSender(req pluginapi.AuthLoginPollRequest, sender httpSender) (pluginapi.AuthLoginPollResponse, error) {
 	if _, ok := parseLoginState(req.State, time.Now()); !ok {
 		return pluginapi.AuthLoginPollResponse{
 			Status:  pluginapi.AuthLoginStatusError,
-			Message: "OpenCode Zen Free sign-in expired; start a new sign-in",
+			Message: "OpenCode Zen sign-in expired; start a new sign-in",
 		}, nil
+	}
+	if sender != nil {
+		deviceFlowsMu.Lock()
+		flow, hasFlow := deviceFlows[req.State]
+		deviceFlowsMu.Unlock()
+		if hasFlow {
+			pending, c, err := pollDeviceToken(sender, flow.deviceCode)
+			if err != nil {
+				return pluginapi.AuthLoginPollResponse{
+					Status:  pluginapi.AuthLoginStatusError,
+					Message: err.Error(),
+				}, nil
+			}
+			if pending {
+				return pluginapi.AuthLoginPollResponse{
+					Status:  pluginapi.AuthLoginStatusPending,
+					Message: "Waiting for OpenCode approval on " + flow.verificationURL + " (code " + flow.userCode + ")",
+				}, nil
+			}
+			deviceFlowsMu.Lock()
+			delete(deviceFlows, req.State)
+			deviceFlowsMu.Unlock()
+			if c.Email == "" {
+				c.Email = fetchAccountEmail(sender, c.Access)
+			}
+			return pluginapi.AuthLoginPollResponse{
+				Status: pluginapi.AuthLoginStatusSuccess,
+				Auth:   authFor(c),
+			}, nil
+		}
+	}
+	c, _, ok := loadLocalCredential()
+	if !ok {
+		c, _, ok = scanAuthDir()
+	}
+	if !ok || !c.valid() {
+		return pluginapi.AuthLoginPollResponse{
+			Status:  pluginapi.AuthLoginStatusPending,
+			Message: "Waiting for OpenCode sign-in approval",
+		}, nil
+	}
+	if sender != nil && c.expiring(time.Now()) && c.Refresh != "" {
+		if refreshed, err := refreshCredentialToken(sender, c); err == nil {
+			c = refreshed
+		}
 	}
 	return pluginapi.AuthLoginPollResponse{
 		Status: pluginapi.AuthLoginStatusSuccess,
-		Auth:   authFor(publicCredential()),
+		Auth:   authFor(c),
 	}, nil
 }
 
-// refreshCredential answers the same public credential. There is nothing to
-// renew, and a host that asks anyway gets a valid auth rather than an error.
+// refreshCredential renews the personal credential when it carries a refresh
+// token, or re-reads the current token from OpenCode's auth file.
 func refreshCredential(req pluginapi.AuthRefreshRequest) (pluginapi.AuthRefreshResponse, error) {
-	c, err := readCredential(req.StorageJSON)
+	return refreshCredentialWithSender(req, nil)
+}
+
+func refreshCredentialWithSender(req pluginapi.AuthRefreshRequest, sender httpSender) (pluginapi.AuthRefreshResponse, error) {
+	c, err := resolveCredential(req.StorageJSON, sender)
 	if err != nil {
-		return pluginapi.AuthRefreshResponse{}, pluginabi.NewError("reauth_required", "invalid OpenCode Zen Free credential; sign in again", http.StatusUnauthorized)
+		return pluginapi.AuthRefreshResponse{}, pluginabi.NewError("reauth_required", "invalid OpenCode Zen credential; sign in again", http.StatusUnauthorized)
 	}
 	raw, _ := json.Marshal(c)
 	metadata := refreshMetadata(req, c)
-	metadata["email"] = authLabel
+	metadata["email"] = firstNonEmpty(c.Email, authLabel)
 	metadata["type"] = credentialProvider
 	metadata["oauth_provider"] = credentialProvider
+	next := noRefreshAfter()
+	if expires := c.normalizedExpires(); expires > 0 {
+		next = time.UnixMilli(expires - 5*60_000).UTC()
+	}
+	id := firstNonEmpty(req.AuthID, authIDFor(c))
 	return pluginapi.AuthRefreshResponse{
 		Auth: pluginapi.AuthData{
 			Provider:         credentialProvider,
-			ID:               req.AuthID,
-			FileName:         req.AuthID,
+			ID:               id,
+			FileName:         id,
 			Label:            authLabel,
 			StorageJSON:      raw,
 			Metadata:         metadata,
-			NextRefreshAfter: noRefreshAfter(),
+			NextRefreshAfter: next,
 		},
-		NextRefreshAfter: noRefreshAfter(),
+		NextRefreshAfter: next,
 	}, nil
 }
 
 // parseAuth recognizes an existing "type": "opencode-zen-free" auth file and
-// republishes it.
+// republishes it, keeping the personal token it holds.
 func parseAuth(req pluginapi.AuthParseRequest) pluginapi.AuthParseResponse {
 	if err := loginEntry(req.Provider); err != nil {
 		return pluginapi.AuthParseResponse{}
@@ -169,17 +385,21 @@ func parseAuth(req pluginapi.AuthParseRequest) pluginapi.AuthParseResponse {
 		name = req.Path
 	}
 	if name == "" {
-		name = authFileName
+		name = authIDFor(c)
 	}
 	a := authFor(c)
 	a.ID = name
 	a.FileName = req.FileName
-	// Keep the file byte-for-byte: the credential is one public key, but the
-	// same JSON object also holds the host-managed metadata the management API
-	// writes (note, prefix, priority, and the rest). CPA rebuilds the runtime
-	// record from this map on every reload, so returning identity keys alone
-	// would make those fields look unpersisted the moment the file is re-read.
-	a.StorageJSON = append([]byte(nil), req.RawJSON...)
+	// Keep a personal auth file byte-for-byte: the same JSON object also holds
+	// the host-managed metadata the management API writes (note, prefix,
+	// priority, and the rest). A legacy public file is migrated to the personal
+	// token, so the next reload does not fall back to the old shared key.
+	if stored, ok := parseCredentialObject(req.RawJSON); ok && stored.valid() {
+		a.StorageJSON = append([]byte(nil), req.RawJSON...)
+	} else {
+		raw, _ := json.Marshal(c)
+		a.StorageJSON = raw
+	}
 	a.Metadata = persistedMetadata(req.RawJSON, c)
 	a.Metadata["email"] = authLabel
 	a.Metadata["type"] = credentialProvider

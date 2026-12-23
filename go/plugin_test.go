@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -52,8 +53,29 @@ func jsonReply(status int, body string) pluginapi.HTTPResponse {
 }
 
 func testCredential() []byte {
-	raw, _ := json.Marshal(publicCredential())
+	raw, _ := json.Marshal(credential{Type: "oauth", Access: "oc_test_access_token"})
 	return raw
+}
+
+func testCredentialObject(t *testing.T) credential {
+	t.Helper()
+	var c credential
+	if err := json.Unmarshal(testCredential(), &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func writeTestAuthFile(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure([]byte("auth_file: " + strconv.Quote(path) + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // resetPluginState clears the caches one test's fixture would otherwise leak into
@@ -91,7 +113,18 @@ func resetPluginState() {
 	storeMu.Lock()
 	storeLoaded = false
 	storeMu.Unlock()
+	refreshMu.Lock()
+	refreshedMemo = map[string]credential{}
+	refreshMu.Unlock()
+	deviceFlowsMu.Lock()
+	deviceFlows = map[string]deviceFlow{}
+	deviceFlowsMu.Unlock()
 	_ = configure(nil)
+	// Keep tests from reading a real OpenCode auth.json on the machine running
+	// them; a test that needs a local file configures auth_file itself.
+	configMu.Lock()
+	currentConfig.AuthFile = filepath.Join(os.TempDir(), "omc-opencode-zen-free-test-missing-auth.json")
+	configMu.Unlock()
 }
 
 // discoveryReply answers the four documents model discovery reads, with the
@@ -151,8 +184,9 @@ func testDiscovery() discoveryReply {
 	return discoveryReply{listing: testListing, catalog: testCatalog}
 }
 
-func TestStartLoginMintsAKeylessState(t *testing.T) {
+func TestStartLoginReadsThePersonalOAuthToken(t *testing.T) {
 	resetPluginState()
+	writeTestAuthFile(t, `{"opencode":{"type":"oauth","access":"oc_personal_access","refresh":"oc_personal_refresh","expires":4102444800000}}`)
 	start, err := startLogin(pluginapi.AuthLoginStartRequest{Provider: credentialProvider})
 	if err != nil {
 		t.Fatal(err)
@@ -176,21 +210,97 @@ func TestStartLoginMintsAKeylessState(t *testing.T) {
 	if poll.Status != pluginapi.AuthLoginStatusSuccess || poll.Auth.Provider != credentialProvider {
 		t.Fatalf("poll = %+v", poll)
 	}
-	if poll.Auth.Label != authLabel || poll.Auth.ID != authFileName || poll.Auth.FileName != authFileName {
+	if poll.Auth.Label != authLabel {
 		t.Fatalf("auth = %+v", poll.Auth)
 	}
 	var c credential
 	if err := json.Unmarshal(poll.Auth.StorageJSON, &c); err != nil {
 		t.Fatal(err)
 	}
-	if c.Access != publicKey {
+	if c.Access != "oc_personal_access" || c.Refresh != "oc_personal_refresh" {
 		t.Fatalf("credential = %+v", c)
 	}
-	// A panel that polls again, or a plugin restarted between start and poll,
-	// still receives the same public credential.
+	if poll.Auth.ID != authIDFor(c) || poll.Auth.FileName != authIDFor(c) {
+		t.Fatalf("auth id = %+v", poll.Auth)
+	}
+	// A panel that polls again still receives the same personal credential.
 	again, err := pollLogin(pluginapi.AuthLoginPollRequest{State: start.State})
 	if err != nil || again.Status != pluginapi.AuthLoginStatusSuccess {
 		t.Fatalf("second poll = %+v, %v", again, err)
+	}
+}
+
+func TestDeviceFlowSignsInWithoutOpenCode(t *testing.T) {
+	resetPluginState()
+	tokenCalls := 0
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		switch {
+		case strings.HasPrefix(req.URL, versionURL):
+			return jsonReply(404, `{}`), nil
+		case req.URL == deviceCodeEndpoint:
+			if req.Method != http.MethodPost || !strings.Contains(string(req.Body), `"client_id":"opencode-cli"`) ||
+				!strings.Contains(string(req.Body), `"supports_org_scope":true`) {
+				t.Fatalf("device code request = %+v body=%s", req, req.Body)
+			}
+			return jsonReply(200, `{"device_code":"dev-123","user_code":"ABCD-EFGH","verification_uri_complete":"https://opencode.ai/console/device?code=ABCD-EFGH","interval":1,"expires_in":600}`), nil
+		case req.URL == deviceTokenEndpoint:
+			tokenCalls++
+			if !strings.Contains(string(req.Body), `"device_code":"dev-123"`) ||
+				!strings.Contains(string(req.Body), `"grant_type":"urn:ietf:params:oauth:grant-type:device_code"`) {
+				t.Fatalf("device token body = %s", req.Body)
+			}
+			if tokenCalls == 1 {
+				return jsonReply(400, `{"error":"authorization_pending"}`), nil
+			}
+			return jsonReply(200, `{"access_token":"st_device_access","refresh_token":"rt_device_refresh","expires_in":3600}`), nil
+		case req.URL == consoleBaseURL+"/api/user":
+			if req.Headers.Get("Authorization") != "Bearer st_device_access" {
+				t.Fatalf("user request headers = %v", req.Headers)
+			}
+			return jsonReply(200, `{"email":"user@example.com"}`), nil
+		default:
+			return jsonReply(404, `{}`), nil
+		}
+	}}
+	start, err := startLoginWithSender(pluginapi.AuthLoginStartRequest{Provider: credentialProvider}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.URL != "https://opencode.ai/console/device?code=ABCD-EFGH" || start.Metadata["user_code"] != "ABCD-EFGH" {
+		t.Fatalf("start = %+v", start)
+	}
+	first, err := pollLoginWithSender(pluginapi.AuthLoginPollRequest{State: start.State}, sender)
+	if err != nil || first.Status != pluginapi.AuthLoginStatusPending {
+		t.Fatalf("first poll = %+v, %v", first, err)
+	}
+	second, err := pollLoginWithSender(pluginapi.AuthLoginPollRequest{State: start.State}, sender)
+	if err != nil || second.Status != pluginapi.AuthLoginStatusSuccess {
+		t.Fatalf("second poll = %+v, %v", second, err)
+	}
+	var c credential
+	if err := json.Unmarshal(second.Auth.StorageJSON, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Access != "st_device_access" || c.Refresh != "rt_device_refresh" || c.Expires <= time.Now().UnixMilli() {
+		t.Fatalf("credential = %+v", c)
+	}
+	if second.Auth.Metadata["email"] != "user@example.com" || second.Auth.ID != authIDFor(c) {
+		t.Fatalf("auth = %+v", second.Auth)
+	}
+}
+
+func TestPollLoginWaitsForALocalToken(t *testing.T) {
+	resetPluginState()
+	start, err := startLogin(pluginapi.AuthLoginStartRequest{Provider: credentialProvider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll, err := pollLogin(pluginapi.AuthLoginPollRequest{State: start.State})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if poll.Status != pluginapi.AuthLoginStatusPending {
+		t.Fatalf("poll without a token = %+v", poll)
 	}
 }
 
@@ -218,20 +328,23 @@ func TestPollLoginRejectsAStateItDidNotMint(t *testing.T) {
 	}
 }
 
-func TestRefreshReturnsTheSamePublicCredential(t *testing.T) {
+func TestRefreshKeepsThePersonalCredential(t *testing.T) {
 	resetPluginState()
-	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: authFileName, StorageJSON: testCredential()})
+	cred := testCredentialObject(t)
+	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: authIDFor(cred), StorageJSON: testCredential()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Auth.ID != authFileName || resp.Auth.Provider != credentialProvider || resp.NextRefreshAfter.IsZero() {
+	if resp.Auth.ID != authIDFor(cred) || resp.Auth.Provider != credentialProvider || resp.NextRefreshAfter.IsZero() {
 		t.Fatalf("refresh = %+v", resp)
 	}
 	var c credential
-	if json.Unmarshal(resp.Auth.StorageJSON, &c) != nil || c.Access != publicKey {
+	if json.Unmarshal(resp.Auth.StorageJSON, &c) != nil || c.Access != cred.Access {
 		t.Fatalf("credential = %+v", c)
 	}
-	_, err = refreshCredential(pluginapi.AuthRefreshRequest{AuthID: authFileName, StorageJSON: []byte(`{"access":"personal-key"}`)})
+	// A personal token is accepted; only an empty or legacy public key without
+	// a local auth file is refused.
+	_, err = refreshCredential(pluginapi.AuthRefreshRequest{AuthID: "id", StorageJSON: []byte(`{"access":""}`)})
 	var perr *pluginabi.Error
 	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusUnauthorized {
 		t.Fatalf("err = %#v", err)
@@ -259,7 +372,7 @@ func TestRefreshPreservesManagementFields(t *testing.T) {
 		"excluded_models": []any{"m1"},
 		"model_aliases":   []any{map[string]any{"name": "m", "alias": "a"}},
 	}
-	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: authFileName, StorageJSON: testCredential(), Metadata: metadata})
+	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: "opencode-zen-test.json", StorageJSON: testCredential(), Metadata: metadata})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,9 +417,12 @@ func TestModelsComeFromTheLiveList(t *testing.T) {
 		t.Fatalf("brand-new-free = %+v", fresh)
 	}
 	listing := sender.requests()[1]
-	if !strings.HasPrefix(listing.Headers.Get("User-Agent"), "opencode/latest/") ||
-		listing.Headers.Get("Authorization") != "Bearer public" ||
-		listing.Headers.Get("X-Opencode-Client") != "cli" {
+	if listing.Headers.Get("User-Agent") != "opencode/latest/"+defaultOpenCodeVersion+"/desktop" ||
+		listing.Headers.Get("Authorization") != "Bearer oc_test_access_token" ||
+		listing.Headers.Get("X-Opencode-Client") != "desktop" ||
+		listing.Headers.Get("Accept") != "*/*" ||
+		!strings.HasPrefix(listing.Headers.Get("X-Opencode-Session"), "ses_") ||
+		len(listing.Headers.Get("X-Opencode-Session")) != len("ses_")+26 {
 		t.Fatalf("listing headers = %v", listing.Headers)
 	}
 }
@@ -423,7 +539,7 @@ func TestModelsFallBackToTheShippedList(t *testing.T) {
 			return jsonReply(503, `{"error":{"message":"down"}}`), nil
 		}
 		if strings.HasPrefix(req.URL, versionURL) {
-			return jsonReply(200, `{"version":"2.2.5"}`), nil
+			return jsonReply(200, `{"version":"2.6.7"}`), nil
 		}
 		return jsonReply(200, `{}`), nil
 	}
@@ -474,10 +590,10 @@ func TestAStoredListOutranksTheShippedBootstrap(t *testing.T) {
 	storeLoaded = false
 	storeMu.Unlock()
 	failed := discoveryReply{listingStatus: 503}.sender()
-	if _, ok := findModel(failed, "beam-free"); !ok {
+	if _, ok := findModel(failed, "beam-free", "oc_test_access_token"); !ok {
 		t.Fatal("the stored model was not found")
 	}
-	if _, ok := findModel(failed, "big-pickle"); ok {
+	if _, ok := findModel(failed, "big-pickle", "oc_test_access_token"); ok {
 		t.Fatal("a bootstrap model the stored list left out was served")
 	}
 }
@@ -529,7 +645,7 @@ func TestPrepareRequestSendsOpenCodesIdentity(t *testing.T) {
 		"messages": []map[string]any{{"role": "user", "content": "hi"}},
 	})
 	plan, err := prepareRequest(pluginapi.ExecutorRequest{
-		AuthID:      authFileName,
+		AuthID:      authIDFor(testCredentialObject(t)),
 		Model:       "big-pickle",
 		Payload:     body,
 		StorageJSON: testCredential(),
@@ -539,23 +655,23 @@ func TestPrepareRequestSendsOpenCodesIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := plan.HTTP.Headers
-	if h.Get("Authorization") != "Bearer public" || h.Get("Content-Type") != "application/json" {
+	if h.Get("Authorization") != "Bearer oc_test_access_token" || h.Get("Content-Type") != "application/json" {
 		t.Fatalf("headers = %v", h)
 	}
-	if h.Get("User-Agent") != "opencode/latest/2.2.5/cli" || h.Get("X-Opencode-Client") != "cli" {
+	if h.Get("User-Agent") != "opencode/latest/2.6.7/desktop" || h.Get("X-Opencode-Client") != "desktop" {
 		t.Fatalf("identity headers = %v", h)
 	}
-	if h.Get("X-Opencode-Session") != h.Get("X-Opencode-Session-Id") ||
-		h.Get("X-Session-Id") != h.Get("X-Session-Affinity") ||
-		h.Get("X-Opencode-Session") != h.Get("X-Session-Id") {
-		t.Fatalf("session headers = %v", h)
+	if h.Get("Accept") != "*/*" {
+		t.Fatalf("accept = %q", h.Get("Accept"))
 	}
-	if !strings.HasPrefix(h.Get("B3"), "") || strings.Count(h.Get("B3"), "-") != 3 ||
-		!strings.HasPrefix(h.Get("Traceparent"), "00-") {
-		t.Fatalf("trace headers = %v", h)
+	session := h.Get("X-Opencode-Session")
+	if !strings.HasPrefix(session, "ses_") || len(session) != len("ses_")+26 || !realSessionID(session) {
+		t.Fatalf("session header = %q", session)
 	}
-	if len(h.Get("X-Opencode-Project")) != 40 {
-		t.Fatalf("project = %q", h.Get("X-Opencode-Project"))
+	for _, removed := range []string{"B3", "Traceparent", "X-Opencode-Project", "X-Opencode-Session-Id", "X-Session-Id", "X-Session-Affinity"} {
+		if h.Get(removed) != "" {
+			t.Fatalf("unexpected header %s = %q", removed, h.Get(removed))
+		}
 	}
 	var sent map[string]any
 	if err := json.Unmarshal(plan.HTTP.Body, &sent); err != nil {
@@ -570,7 +686,7 @@ func TestPrepareRequestSendsOpenCodesIdentity(t *testing.T) {
 	}
 	tools, _ := sent["tools"].([]any)
 	names := toolNames(tools)
-	for _, core := range []string{"edit", "glob", "grep", "read", "shell"} {
+	for _, core := range []string{"bash", "edit", "glob", "grep", "read", "shell"} {
 		if !names[core] {
 			t.Fatalf("core tool %q missing from %v", core, names)
 		}
@@ -604,8 +720,8 @@ func TestPrepareRequestKeepsAnExistingEnvironmentBlock(t *testing.T) {
 	if strings.Count(text, "<env>") != 1 {
 		t.Fatalf("the block was added twice: %q", text)
 	}
-	if plan.HTTP.Headers.Get("X-Opencode-Project") != sha1Hex("directory:/work") {
-		t.Fatalf("project = %q", plan.HTTP.Headers.Get("X-Opencode-Project"))
+	if session := plan.HTTP.Headers.Get("X-Opencode-Session"); !strings.HasPrefix(session, "ses_") || len(session) != len("ses_")+26 {
+		t.Fatalf("session = %q", session)
 	}
 }
 
@@ -620,7 +736,7 @@ func TestExecuteAggregatesTheStreamAndMapsTools(t *testing.T) {
 				StatusCode: 200,
 				Headers:    http.Header{"Content-Type": {"text/event-stream"}},
 				Body: []byte("data: {\"id\":\"chat-1\",\"model\":\"big-pickle\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"}}]}\n\n" +
-					"data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"findings_report\",\"arguments\":\"{\\\"a\\\"\"}}]}}]}\n\n" +
+					"data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"tool_0\",\"arguments\":\"{\\\"a\\\"\"}}]}}]}\n\n" +
 					"data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
 					"data: {\"id\":\"chat-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2,\"total_tokens\":11}}\n\n" +
 					"data: [DONE]\n\n"),
@@ -640,7 +756,7 @@ func TestExecuteAggregatesTheStreamAndMapsTools(t *testing.T) {
 		},
 	})
 	resp, err := execute(pluginapi.ExecutorRequest{
-		AuthID:      authFileName,
+		AuthID:      authIDFor(testCredentialObject(t)),
 		Model:       "big-pickle",
 		Payload:     body,
 		StorageJSON: testCredential(),
@@ -684,15 +800,19 @@ func TestExecuteAggregatesTheStreamAndMapsTools(t *testing.T) {
 	if out.Usage["total_tokens"] != float64(11) {
 		t.Fatalf("usage = %v", out.Usage)
 	}
-	if upstream.Headers.Get("Authorization") != "Bearer public" {
+	if upstream.Headers.Get("Authorization") != "Bearer oc_test_access_token" {
 		t.Fatalf("upstream headers = %v", upstream.Headers)
+	}
+	if upstream.Headers.Get("User-Agent") != "opencode/latest/2.6.7/desktop" || upstream.Headers.Get("X-Opencode-Client") != "desktop" {
+		t.Fatalf("upstream identity = %v", upstream.Headers)
 	}
 	var sent map[string]any
 	if err := json.Unmarshal(upstream.Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if names := toolNames(sent["tools"].([]any)); !names["findings_report"] || !names["wakeup_schedule"] {
-		t.Fatalf("refused names were not renamed: %v", names)
+	names := toolNames(sent["tools"].([]any))
+	if !names["tool_0"] || !names["tool_1"] || names["ReportFindings"] || names["ScheduleWakeup"] {
+		t.Fatalf("agent tools were not universally aliased: %v", names)
 	}
 }
 
@@ -798,7 +918,7 @@ func TestExecuteStreamForwardsBareFramesAndMapsTools(t *testing.T) {
 	sender := testDiscovery().sender()
 	chunks := [][]byte{
 		[]byte("data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"}}]}\n"),
-		[]byte("\ndata: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"findings_report\",\"arguments\":\"{\\\"a\\\"\"}}]}}]}\n"),
+		[]byte("\ndata: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"tool_0\",\"arguments\":\"{\\\"a\\\"\"}}]}}]}\n"),
 		[]byte("\ndata: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"),
 	}
 	next := 0
@@ -905,6 +1025,58 @@ func TestExecuteStreamEndsACutShortReply(t *testing.T) {
 	}
 }
 
+func TestExecuteStreamEndsWithToolCallsWhenUpstreamClosesBeforeDone(t *testing.T) {
+	resetPluginState()
+	previous := firstFrameWindow
+	firstFrameWindow = 40 * time.Millisecond
+	defer func() { firstFrameWindow = previous }()
+	sender := testDiscovery().sender()
+	openHTTPStream = func(plan requestPlan, callbackID string) (hostStreamResponse, error) {
+		return hostStreamResponse{StatusCode: 200, Headers: http.Header{"Content-Type": {"text/event-stream"}}, StreamID: "stream-1"}, nil
+	}
+	reads := 0
+	readStreamChunk = func(string) (hostReadResponse, error) {
+		reads++
+		if reads == 1 {
+			return hostReadResponse{Payload: []byte("data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"tool_0\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}\n\n")}, nil
+		}
+		return hostReadResponse{}, &transportError{cause: "unexpected EOF"}
+	}
+	var emitted [][]byte
+	emitStreamFrame = func(id string, payload []byte) error {
+		emitted = append(emitted, append([]byte(nil), payload...))
+		return nil
+	}
+	finished := make(chan struct{})
+	pumpFinished = func(string) { close(finished) }
+	defer func() {
+		openHTTPStream = openUpstreamStream
+		readStreamChunk = readHostStream
+		emitStreamFrame = emitStreamChunk
+		pumpFinished = nil
+	}()
+	body, _ := json.Marshal(map[string]any{
+		"model":    "big-pickle",
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+		"tools": []map[string]any{
+			{"type": "function", "function": map[string]any{"name": "ReportFindings"}},
+			{"type": "function", "function": map[string]any{"name": "ScheduleWakeup"}},
+		},
+	})
+	if _, err := executeStream(pluginapi.ExecutorRequest{Model: "big-pickle", Payload: body, StorageJSON: testCredential()}, "cb", "stream-out", sender); err != nil {
+		t.Fatalf("an upstream close after a tool call became an error: %v", err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stream pump never returned")
+	}
+	joined := string(bytesJoin(emitted))
+	if !strings.Contains(joined, `"name":"ReportFindings"`) || !strings.Contains(joined, `"finish_reason":"tool_calls"`) {
+		t.Fatalf("tool call tail = %q", joined)
+	}
+}
+
 func TestExecuteStreamRejectsARefusalInsideAnOKStream(t *testing.T) {
 	resetPluginState()
 	sender := testDiscovery().sender()
@@ -958,14 +1130,14 @@ func TestVersionIsRaisedByOpenCodesUpdater(t *testing.T) {
 	resetPluginState()
 	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
 		if strings.HasPrefix(req.URL, versionURL) {
-			if !strings.Contains(req.URL, "current=2.2.5") {
+			if !strings.Contains(req.URL, "current=2.6.7") {
 				t.Fatalf("version URL = %s", req.URL)
 			}
-			return jsonReply(200, `{"version":"2.3.1"}`), nil
+			return jsonReply(200, `{"version":"2.7.1"}`), nil
 		}
 		return jsonReply(404, `{}`), nil
 	}}
-	if got := currentVersion(sender); got != "2.3.1" {
+	if got := currentVersion(sender); got != "2.7.1" {
 		t.Fatalf("version = %q", got)
 	}
 	if sender.count() != 1 {
@@ -978,7 +1150,7 @@ func TestVersionIsRaisedByOpenCodesUpdater(t *testing.T) {
 	stale := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
 		return jsonReply(200, `{"version":"2.0.0"}`), nil
 	}}
-	if got := currentVersion(stale); got != "2.3.1" {
+	if got := currentVersion(stale); got != "2.7.1" {
 		t.Fatalf("version after a stale answer = %q", got)
 	}
 }
