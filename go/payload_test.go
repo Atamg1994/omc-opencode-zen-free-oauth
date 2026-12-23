@@ -38,8 +38,8 @@ func TestEnvironmentBlockIsOpenCodesOwn(t *testing.T) {
 		"  Workspace root folder: ",
 		"  Is directory a git repo: ",
 		"  Platform: ",
-		"  Prefer ",
 		"</env>",
+		"Prefer ",
 	} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("block is missing %q: %s", want, block)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,15 +90,24 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	if err != nil {
 		return plan, pluginabi.NewError("invalid_request", "invalid chat completion request", 400)
 	}
+	// OpenCode Desktop compresses every request to opencode.ai with gzip.
+	// Zen's free gateway treats an uncompressed body as another client and
+	// answers its fake FreeUsageLimitError.
+	compressed, err := gzipBody(body)
+	if err != nil {
+		return plan, pluginabi.NewError("invalid_request", "invalid chat completion request", 400)
+	}
 	version := currentVersion(sender)
 	headers := http.Header{
 		"Authorization":      {"Bearer " + c.accessToken()},
 		"Content-Type":       {"application/json"},
+		"Content-Encoding":   {"gzip"},
 		"User-Agent":         {userAgent(version)},
 		"X-Opencode-Client":  {"desktop"},
 		"X-Opencode-Session": {session},
 		"Accept":             {"*/*"},
 	}
+	body = compressed
 	return requestPlan{
 		HTTP:       pluginapi.HTTPRequest{Method: "POST", URL: zenChatBase + zenChatPath, Headers: headers, Body: body},
 		Chat:       chat,
@@ -105,6 +115,20 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 		Policy:     policy,
 		Credential: c,
 	}, nil
+}
+
+// gzipBody compresses a request body the way OpenCode's transport does for
+// requests to opencode.ai.
+func gzipBody(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	if _, err := writer.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // unknownModelMessage names the free models a client could ask for instead.

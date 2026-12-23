@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,6 +53,25 @@ func (f *fakeSender) requests() []pluginapi.HTTPRequest {
 
 func jsonReply(status int, body string) pluginapi.HTTPResponse {
 	return pluginapi.HTTPResponse{StatusCode: status, Headers: http.Header{"Content-Type": {"application/json"}}, Body: []byte(body)}
+}
+
+// decodedRequestBody reads an outgoing request body, gunzipping it when the
+// gzip Content-Encoding OpenCode expects is set.
+func decodedRequestBody(t *testing.T, req pluginapi.HTTPRequest) []byte {
+	t.Helper()
+	if !strings.EqualFold(strings.TrimSpace(req.Headers.Get("Content-Encoding")), "gzip") {
+		return req.Body
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(req.Body))
+	if err != nil {
+		t.Fatalf("gzip body: %v", err)
+	}
+	defer reader.Close()
+	raw, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("gzip body: %v", err)
+	}
+	return raw
 }
 
 func testCredential() []byte {
@@ -674,8 +696,11 @@ func TestPrepareRequestSendsOpenCodesIdentity(t *testing.T) {
 			t.Fatalf("unexpected header %s = %q", removed, h.Get(removed))
 		}
 	}
+	if h.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("content encoding = %q", h.Get("Content-Encoding"))
+	}
 	var sent map[string]any
-	if err := json.Unmarshal(plan.HTTP.Body, &sent); err != nil {
+	if err := json.Unmarshal(decodedRequestBody(t, plan.HTTP), &sent); err != nil {
 		t.Fatal(err)
 	}
 	if sent["stream"] != true || sent["model"] != "big-pickle" {
@@ -807,8 +832,11 @@ func TestExecuteAggregatesTheStreamAndMapsTools(t *testing.T) {
 	if upstream.Headers.Get("User-Agent") != "opencode/latest/2.6.7/desktop" || upstream.Headers.Get("X-Opencode-Client") != "desktop" {
 		t.Fatalf("upstream identity = %v", upstream.Headers)
 	}
+	if upstream.Headers.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("upstream content encoding = %q", upstream.Headers.Get("Content-Encoding"))
+	}
 	var sent map[string]any
-	if err := json.Unmarshal(upstream.Body, &sent); err != nil {
+	if err := json.Unmarshal(decodedRequestBody(t, upstream), &sent); err != nil {
 		t.Fatal(err)
 	}
 	names := toolNames(sent["tools"].([]any))
