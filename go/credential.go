@@ -336,7 +336,8 @@ func parseCredentialFile(raw []byte) (credential, bool) {
 }
 
 // scanAuthDir looks for an OpenCode credential among CPA's persisted auth
-// files, which are named by provider.
+// files, which are named by provider. An email-named file wins over an older
+// hash-named one so the newest naming is preferred.
 func scanAuthDir() (credential, string, bool) {
 	dir := strings.TrimSpace(knownAuthDir())
 	if dir == "" {
@@ -346,6 +347,8 @@ func scanAuthDir() (credential, string, bool) {
 	if err != nil {
 		return credential{}, "", false
 	}
+	var fallback credential
+	fallbackPath := ""
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
 			continue
@@ -359,9 +362,19 @@ func scanAuthDir() (credential, string, bool) {
 		if err != nil {
 			continue
 		}
-		if c, ok := parseCredentialFile(raw); ok && c.valid() {
+		c, ok := parseCredentialFile(raw)
+		if !ok || !c.valid() {
+			continue
+		}
+		if entry.Name() == authIDFor(c) {
 			return c, path, true
 		}
+		if fallback.Access == "" {
+			fallback, fallbackPath = c, path
+		}
+	}
+	if fallback.Access != "" {
+		return fallback, fallbackPath, true
 	}
 	return credential{}, "", false
 }
@@ -779,18 +792,49 @@ func writeAuthFile(path string, c credential) error {
 	return nil
 }
 
-// authIDFor derives a stable per-account auth id from the access token.
+// authIDFor derives the persisted auth id and file name. The account email is
+// the identifier a person recognizes and matches the neighbouring plugins'
+// "<provider>-<email>.json" files; a token hash is kept only when the email is
+// unknown.
 func authIDFor(c credential) string {
+	if key := emailFileKey(c.Email); key != "" {
+		return authFileNamePrefix + key + ".json"
+	}
 	sum := sha256.Sum256([]byte(c.accessToken()))
 	return authFileNamePrefix + hex.EncodeToString(sum[:6]) + ".json"
 }
 
-// authFor maps a credential to the auth record CPA persists. The id is derived
-// from the token, so signing in with another account adds another auth instead
-// of replacing the first.
+// emailFileKey turns an account email into a safe file name segment. A value
+// without a domain is the generic label older files stored, not an identity,
+// so it falls back to the token hash.
+func emailFileKey(email string) string {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if !strings.Contains(email, "@") {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range email {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '@', r == '.', r == '_', r == '-', r == '+':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	key := strings.Trim(b.String(), ".-")
+	if key == "" || !strings.Contains(key, "@") || strings.Contains(key, "..") || len(key) > 120 {
+		return ""
+	}
+	return key
+}
+
+// authFor maps a credential to the auth record CPA persists. The id is the
+// account email, so signing in with another account adds another auth instead
+// of replacing the first, and a person can tell the files apart.
 func authFor(c credential) pluginapi.AuthData {
 	raw, _ := json.Marshal(c)
 	name := authIDFor(c)
+	label := firstNonEmpty(c.Email, authLabel)
 	next := noRefreshAfter()
 	if expires := c.normalizedExpires(); expires > 0 {
 		next = time.UnixMilli(expires - 5*60_000).UTC()
@@ -799,10 +843,10 @@ func authFor(c credential) pluginapi.AuthData {
 		Provider:    credentialProvider,
 		ID:          name,
 		FileName:    name,
-		Label:       authLabel,
+		Label:       label,
 		StorageJSON: raw,
 		Metadata: map[string]any{
-			"email":          firstNonEmpty(c.Email, authLabel),
+			"email":          label,
 			"type":           credentialProvider,
 			"oauth_provider": credentialProvider,
 		},

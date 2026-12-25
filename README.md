@@ -52,7 +52,18 @@ This plugin signs in through OpenCode Desktop's own OAuth device flow
 token (CPA auth file, or OpenCode's `auth.json` / `opencode.db`, or explicit
 `auth_file`), refreshes it automatically before expiry, and sends it as Bearer.
 Each personal OpenCode account is its own credential, so several accounts can
-coexist.
+coexist. A credential is named after the account email
+(`opencode-zen-oauth-<email>.json`), the same way the neighbouring plugins name
+theirs, with the token hash kept only as a fallback when the email cannot be
+read.
+
+On a phone the panel that started the sign-in is usually navigated to
+opencode.ai (or frozen in the background) while the code is approved in a
+browser. The plugin therefore finishes the device flow in the background and
+writes the finished credential into CPA's auth directory itself; CPA picks the
+file up and the account appears even if the dialog never polled again. The
+sign-in window follows the device code lifetime (`expires_in`, 10 minutes) plus
+a short grace instead of stopping at 5 minutes.
 
 Existing auth files from the previous provider key (`"type":
 "opencode-zen-free"`) are still accepted and are rewritten to

@@ -17,9 +17,14 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-// signInTimeout is how long a sign-in request may be polled. The flow itself
-// finishes on the first poll; the window only bounds a state a panel holds.
+// signInTimeout is how long a sign-in request may be polled when the device
+// flow states no lifetime of its own. OpenCode answers expires_in (600 s); that
+// is the real window and this is only the fallback.
 const signInTimeout = 5 * time.Minute
+
+// signInGrace keeps a completed flow reachable for a couple of minutes after
+// the device code expires, so a late panel poll still receives the account.
+const signInGrace = 2 * time.Minute
 
 // loginStatePrefix marks a state this plugin minted. The rest of the state is
 // the expiry and a nonce; the pending device flow is kept in deviceFlows under
@@ -30,17 +35,58 @@ const loginStatePrefix = credentialProvider + "."
 // available to start the OpenCode device flow.
 const signInPageURL = "https://opencode.ai/auth"
 
-// deviceFlow is one pending OpenCode device authorization.
+// deviceFlow is one OpenCode device authorization shared by the panel poll and
+// the background watcher that finishes the sign-in on its own.
 type deviceFlow struct {
 	deviceCode      string
 	userCode        string
 	verificationURL string
 	interval        time.Duration
+	deadline        time.Time
+
+	mu      sync.Mutex
+	polling bool
+	result  *credential
+	lastErr string
+}
+
+// beginPoll reserves the next token poll so the panel and the background
+// watcher never redeem one device code twice at the same time.
+func (f *deviceFlow) beginPoll() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.polling || f.result != nil {
+		return false
+	}
+	f.polling = true
+	return true
+}
+
+func (f *deviceFlow) endPoll(c *credential, errText string) {
+	f.mu.Lock()
+	f.polling = false
+	if c != nil && c.valid() {
+		answer := *c
+		f.result = &answer
+		f.lastErr = ""
+	} else {
+		f.lastErr = errText
+	}
+	f.mu.Unlock()
+}
+
+func (f *deviceFlow) completed() (credential, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.result == nil {
+		return credential{}, false
+	}
+	return *f.result, true
 }
 
 var (
 	deviceFlowsMu sync.Mutex
-	deviceFlows   = map[string]deviceFlow{}
+	deviceFlows   = map[string]*deviceFlow{}
 )
 
 // startLogin starts a personal OpenCode sign-in. With a host transport the
@@ -59,7 +105,8 @@ func startLoginWithSender(req pluginapi.AuthLoginStartRequest, sender httpSender
 	if err != nil {
 		return out, errors.New("cannot generate login state")
 	}
-	expires := time.Now().Add(signInTimeout)
+	now := time.Now()
+	expires := now.Add(signInTimeout)
 	if sender == nil {
 		return pluginapi.AuthLoginStartResponse{
 			Provider:  credentialProvider,
@@ -72,13 +119,15 @@ func startLoginWithSender(req pluginapi.AuthLoginStartRequest, sender httpSender
 	if err != nil {
 		return out, err
 	}
+	deadline := now.Add(signInTimeout)
 	if device.ExpiresIn > 0 {
-		if deviceExpiry := time.Now().Add(time.Duration(device.ExpiresIn) * time.Second); deviceExpiry.Before(expires) {
-			expires = deviceExpiry
-		}
+		deadline = now.Add(time.Duration(device.ExpiresIn) * time.Second)
+		expires = deadline.Add(signInGrace)
+	} else {
+		expires = deadline
 	}
 	state := loginState(expires, nonce)
-	url := withReturnWindow(absoluteSignInURL(firstNonEmpty(device.VerificationURIComplete, device.VerificationURI)))
+	url := absoluteSignInURL(firstNonEmpty(device.VerificationURIComplete, device.VerificationURI))
 	if url == "" {
 		return out, errors.New("OpenCode sign-in returned no verification URL")
 	}
@@ -86,9 +135,18 @@ func startLoginWithSender(req pluginapi.AuthLoginStartRequest, sender httpSender
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
+	flow := &deviceFlow{deviceCode: device.DeviceCode, userCode: device.UserCode, verificationURL: url, interval: interval, deadline: deadline}
 	deviceFlowsMu.Lock()
-	deviceFlows[state] = deviceFlow{deviceCode: device.DeviceCode, userCode: device.UserCode, verificationURL: url, interval: interval}
+	deviceFlows[state] = flow
 	deviceFlowsMu.Unlock()
+	// A panel in a phone WebView is often navigated to the sign-in page (or
+	// frozen in the background) while the user approves in a browser, so no
+	// poll ever comes back. The watcher finishes the flow and saves the
+	// credential itself; the panel poll below stays as the fast path.
+	if _, direct := sender.(cpaSender); direct {
+		go watchDeviceFlow(state, flow, directSender{})
+		time.AfterFunc(time.Until(expires)+time.Minute, func() { dropDeviceFlow(state) })
+	}
 	return pluginapi.AuthLoginStartResponse{
 		Provider:  credentialProvider,
 		URL:       url,
@@ -100,6 +158,81 @@ func startLoginWithSender(req pluginapi.AuthLoginStartRequest, sender httpSender
 			"interval":     device.Interval,
 		},
 	}, nil
+}
+
+// watchDeviceFlow redeems the device code on its own and writes the finished
+// credential into CPA's auth directory. CPA watches that directory, so the
+// account appears even though the dialog that started the sign-in is gone.
+func watchDeviceFlow(state string, flow *deviceFlow, sender httpSender) {
+	interval := flow.interval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	for {
+		wait := time.Until(flow.deadline)
+		if wait <= 0 {
+			return
+		}
+		if wait > interval {
+			wait = interval
+		}
+		time.Sleep(wait)
+		deviceFlowsMu.Lock()
+		live := deviceFlows[state] == flow
+		deviceFlowsMu.Unlock()
+		if !live {
+			return
+		}
+		if _, done := flow.completed(); done {
+			return
+		}
+		if time.Now().After(flow.deadline) {
+			return
+		}
+		if !flow.beginPoll() {
+			continue
+		}
+		pending, c, err := pollDeviceToken(sender, flow.deviceCode)
+		if err != nil {
+			flow.endPoll(nil, err.Error())
+			if terminalDeviceError(err) {
+				return
+			}
+			continue
+		}
+		if pending {
+			flow.endPoll(nil, "")
+			continue
+		}
+		if c.Email == "" {
+			c.Email = resolveAccountEmail(sender, c.Access)
+		}
+		flow.endPoll(&c, "")
+		_, _ = writeDeviceAuthFile(c)
+		return
+	}
+}
+
+// terminalDeviceError reports a device answer that retrying cannot fix: the
+// code was denied or expired. Transport errors keep retrying until the code's
+// deadline so a phone that loses the network for a moment still signs in.
+func terminalDeviceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{"access_denied", "expired_token", "invalid_grant", "invalid_client", "invalid_device", "unsupported_grant_type"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func dropDeviceFlow(state string) {
+	deviceFlowsMu.Lock()
+	delete(deviceFlows, state)
+	deviceFlowsMu.Unlock()
 }
 
 // absoluteSignInURL turns the device flow's verification link into the full
@@ -117,30 +250,6 @@ func absoluteSignInURL(raw string) string {
 		return "https://opencode.ai" + raw
 	}
 	return consoleBaseURL + "/" + raw
-}
-
-// withReturnWindow adds the desktop client's return_window parameter, a
-// 28-character base62 token that makes the browser sign-in page return to the
-// calling window. An existing parameter is kept as the server sent it.
-func withReturnWindow(raw string) string {
-	if raw == "" || strings.Contains(raw, "return_window=") {
-		return raw
-	}
-	buf := make([]byte, 28)
-	if _, err := rand.Read(buf); err != nil {
-		for i := range buf {
-			buf[i] = byte(i * 13)
-		}
-	}
-	token := make([]byte, len(buf))
-	for i, b := range buf {
-		token[i] = base62[int(b)%len(base62)]
-	}
-	sep := "?"
-	if strings.Contains(raw, "?") {
-		sep = "&"
-	}
-	return raw + sep + "return_window=" + string(token)
 }
 
 // deviceCodeResponse is OpenCode Console's answer to a device authorization
@@ -233,8 +342,33 @@ func pollDeviceToken(sender httpSender, deviceCode string) (pending bool, c cred
 	}
 }
 
+// resolveAccountEmail asks for the signed-in account's email, retrying once so
+// a single hiccup does not leave the credential named by a token hash. The
+// lookup is best effort: a failure keeps the generic label.
+func resolveAccountEmail(sender httpSender, access string) string {
+	if email := fetchAccountEmail(sender, access); email != "" {
+		return email
+	}
+	time.Sleep(500 * time.Millisecond)
+	return fetchAccountEmail(sender, access)
+}
+
+func deviceLoginPending(flow *deviceFlow) pluginapi.AuthLoginPollResponse {
+	return pluginapi.AuthLoginPollResponse{
+		Status:  pluginapi.AuthLoginStatusPending,
+		Message: "Waiting for OpenCode approval on " + flow.verificationURL + " (code " + flow.userCode + ")",
+	}
+}
+
+func deviceLoginSuccess(c credential) pluginapi.AuthLoginPollResponse {
+	return pluginapi.AuthLoginPollResponse{
+		Status: pluginapi.AuthLoginStatusSuccess,
+		Auth:   authFor(c),
+	}
+}
+
 // fetchAccountEmail reads the signed-in account's email for the credential
-// card. It is best effort: a failure keeps the generic label.
+// card via OpenCode Console's user endpoint.
 func fetchAccountEmail(sender httpSender, access string) string {
 	resp, err := sender.Do(pluginapi.HTTPRequest{
 		Method: http.MethodGet,
@@ -313,41 +447,51 @@ func pollLogin(req pluginapi.AuthLoginPollRequest) (pluginapi.AuthLoginPollRespo
 }
 
 func pollLoginWithSender(req pluginapi.AuthLoginPollRequest, sender httpSender) (pluginapi.AuthLoginPollResponse, error) {
+	deviceFlowsMu.Lock()
+	flow, hasFlow := deviceFlows[req.State]
+	deviceFlowsMu.Unlock()
+	// A flow finished by the background watcher answers even after the state
+	// window closed: the user may approve long after the dialog went away.
+	if hasFlow {
+		if c, ok := flow.completed(); ok {
+			dropDeviceFlow(req.State)
+			return deviceLoginSuccess(c), nil
+		}
+	}
 	if _, ok := parseLoginState(req.State, time.Now()); !ok {
+		dropDeviceFlow(req.State)
 		return pluginapi.AuthLoginPollResponse{
 			Status:  pluginapi.AuthLoginStatusError,
 			Message: "OpenCode Zen sign-in expired; start a new sign-in",
 		}, nil
 	}
-	if sender != nil {
-		deviceFlowsMu.Lock()
-		flow, hasFlow := deviceFlows[req.State]
-		deviceFlowsMu.Unlock()
-		if hasFlow {
-			pending, c, err := pollDeviceToken(sender, flow.deviceCode)
-			if err != nil {
-				return pluginapi.AuthLoginPollResponse{
-					Status:  pluginapi.AuthLoginStatusError,
-					Message: err.Error(),
-				}, nil
+	if sender != nil && hasFlow {
+		if !flow.beginPoll() {
+			if c, ok := flow.completed(); ok {
+				dropDeviceFlow(req.State)
+				return deviceLoginSuccess(c), nil
 			}
-			if pending {
-				return pluginapi.AuthLoginPollResponse{
-					Status:  pluginapi.AuthLoginStatusPending,
-					Message: "Waiting for OpenCode approval on " + flow.verificationURL + " (code " + flow.userCode + ")",
-				}, nil
-			}
-			deviceFlowsMu.Lock()
-			delete(deviceFlows, req.State)
-			deviceFlowsMu.Unlock()
-			if c.Email == "" {
-				c.Email = fetchAccountEmail(sender, c.Access)
-			}
+			return deviceLoginPending(flow), nil
+		}
+		pending, c, err := pollDeviceToken(sender, flow.deviceCode)
+		if err != nil {
+			flow.endPoll(nil, err.Error())
 			return pluginapi.AuthLoginPollResponse{
-				Status: pluginapi.AuthLoginStatusSuccess,
-				Auth:   authFor(c),
+				Status:  pluginapi.AuthLoginStatusError,
+				Message: err.Error(),
 			}, nil
 		}
+		if pending {
+			flow.endPoll(nil, "")
+			return deviceLoginPending(flow), nil
+		}
+		if c.Email == "" {
+			c.Email = resolveAccountEmail(sender, c.Access)
+		}
+		flow.endPoll(&c, "")
+		dropDeviceFlow(req.State)
+		_, _ = writeDeviceAuthFile(c)
+		return deviceLoginSuccess(c), nil
 	}
 	c, _, ok := loadLocalCredential()
 	if !ok {
@@ -382,8 +526,9 @@ func refreshCredentialWithSender(req pluginapi.AuthRefreshRequest, sender httpSe
 		return pluginapi.AuthRefreshResponse{}, pluginabi.NewError("reauth_required", "invalid OpenCode Zen credential; sign in again", http.StatusUnauthorized)
 	}
 	raw, _ := json.Marshal(c)
+	label := firstNonEmpty(c.Email, authLabel)
 	metadata := refreshMetadata(req, c)
-	metadata["email"] = firstNonEmpty(c.Email, authLabel)
+	metadata["email"] = label
 	metadata["type"] = credentialProvider
 	metadata["oauth_provider"] = credentialProvider
 	next := noRefreshAfter()
@@ -396,7 +541,7 @@ func refreshCredentialWithSender(req pluginapi.AuthRefreshRequest, sender httpSe
 			Provider:         credentialProvider,
 			ID:               id,
 			FileName:         id,
-			Label:            authLabel,
+			Label:            label,
 			StorageJSON:      raw,
 			Metadata:         metadata,
 			NextRefreshAfter: next,
@@ -454,7 +599,9 @@ func parseAuth(req pluginapi.AuthParseRequest) pluginapi.AuthParseResponse {
 		a.StorageJSON = raw
 	}
 	a.Metadata = persistedMetadata(req.RawJSON, c)
-	a.Metadata["email"] = authLabel
+	label := firstNonEmpty(c.Email, authLabel)
+	a.Label = label
+	a.Metadata["email"] = label
 	a.Metadata["type"] = credentialProvider
 	a.Metadata["oauth_provider"] = credentialProvider
 	return pluginapi.AuthParseResponse{Handled: true, Auth: a}

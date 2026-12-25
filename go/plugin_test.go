@@ -139,7 +139,7 @@ func resetPluginState() {
 	refreshedMemo = map[string]credential{}
 	refreshMu.Unlock()
 	deviceFlowsMu.Lock()
-	deviceFlows = map[string]deviceFlow{}
+	deviceFlows = map[string]*deviceFlow{}
 	deviceFlowsMu.Unlock()
 	_ = configure(nil)
 	// Keep tests from reading a real OpenCode auth.json on the machine running
@@ -288,8 +288,8 @@ func TestDeviceFlowSignsInWithoutOpenCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const wantPrefix = "https://opencode.ai/console/device?user_code=ABCD-EFGH&client_id=opencode-desktop&return_window="
-	if !strings.HasPrefix(start.URL, wantPrefix) || len(start.URL) != len(wantPrefix)+28 || start.Metadata["user_code"] != "ABCD-EFGH" {
+	const wantURL = "https://opencode.ai/console/device?user_code=ABCD-EFGH&client_id=opencode-desktop"
+	if start.URL != wantURL || start.Metadata["user_code"] != "ABCD-EFGH" {
 		t.Fatalf("start = %+v", start)
 	}
 	first, err := pollLoginWithSender(pluginapi.AuthLoginPollRequest{State: start.State}, sender)
@@ -309,6 +309,80 @@ func TestDeviceFlowSignsInWithoutOpenCode(t *testing.T) {
 	}
 	if second.Auth.Metadata["email"] != "user@example.com" || second.Auth.ID != authIDFor(c) {
 		t.Fatalf("auth = %+v", second.Auth)
+	}
+	if second.Auth.ID != "opencode-zen-oauth-user@example.com.json" || second.Auth.Label != "user@example.com" {
+		t.Fatalf("auth identity = %+v", second.Auth)
+	}
+}
+
+func TestWatchDeviceFlowCompletesWithoutPanel(t *testing.T) {
+	resetPluginState()
+	dir := t.TempDir()
+	setAuthDir(dir)
+	calls := 0
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		switch req.URL {
+		case deviceTokenEndpoint:
+			calls++
+			if calls == 1 {
+				return jsonReply(400, `{"error":"authorization_pending"}`), nil
+			}
+			return jsonReply(200, `{"access_token":"st_background","refresh_token":"rt_background","expires_in":3600}`), nil
+		case consoleBaseURL + "/api/user":
+			return jsonReply(200, `{"email":"bg@example.com"}`), nil
+		default:
+			return jsonReply(404, `{}`), nil
+		}
+	}}
+	expires := time.Now().Add(time.Minute)
+	state := loginState(expires, make([]byte, 16))
+	flow := &deviceFlow{
+		deviceCode:      "dev-bg",
+		userCode:        "WXYZ-1234",
+		verificationURL: "https://opencode.ai/console/device?user_code=WXYZ-1234",
+		interval:        5 * time.Millisecond,
+		deadline:        expires,
+	}
+	deviceFlowsMu.Lock()
+	deviceFlows[state] = flow
+	deviceFlowsMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		watchDeviceFlow(state, flow, sender)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background watcher did not finish the device flow")
+	}
+
+	path := filepath.Join(dir, "opencode-zen-oauth-bg@example.com.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("credential file: %v", err)
+	}
+	var saved struct {
+		Type          string `json:"type"`
+		OAuthProvider string `json:"oauth_provider"`
+		Access        string `json:"access"`
+		Refresh       string `json:"refresh"`
+		Email         string `json:"email"`
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Type != credentialProvider || saved.OAuthProvider != credentialProvider ||
+		saved.Email != "bg@example.com" || saved.Access != "st_background" || saved.Refresh != "rt_background" {
+		t.Fatalf("saved file = %+v", saved)
+	}
+	poll, err := pollLoginWithSender(pluginapi.AuthLoginPollRequest{State: state}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if poll.Status != pluginapi.AuthLoginStatusSuccess || poll.Auth.ID != "opencode-zen-oauth-bg@example.com.json" || poll.Auth.Label != "bg@example.com" {
+		t.Fatalf("late poll = %+v", poll)
 	}
 }
 

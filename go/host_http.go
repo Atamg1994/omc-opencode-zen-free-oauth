@@ -40,6 +40,21 @@ func (s cpaSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error)
 	return out, nil
 }
 
+// directSender talks to OpenCode over the plugin's own Bun-shaped TLS
+// connection. Work that outlives the RPC that started it (the background
+// device-flow watcher) has no host callback to borrow, so it uses this.
+type directSender struct{}
+
+func (directSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+	if req.Headers == nil {
+		req.Headers = http.Header{}
+	}
+	if req.Headers.Get("User-Agent") == "" {
+		req.Headers.Set("User-Agent", userAgent(getConfig().OpenCodeVersion))
+	}
+	return doZenChat(req)
+}
+
 // transportFailure maps a request that got no answer onto the status a client
 // should see. A cancellation is the caller's own, not the credential's: CPA reads
 // 499 as "the client closed the request" and does not rest the account for it.

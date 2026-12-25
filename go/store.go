@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -131,3 +132,60 @@ func saveStoredModels(models map[string]zenModel) {
 // sameModels reports a list that did not change, so an unchanged answer does not
 // rewrite the document every minute.
 func sameModels(a, b map[string]zenModel) bool { return reflect.DeepEqual(a, b) }
+
+// writeDeviceAuthFile saves a finished device sign-in as a CPA auth file. The
+// plugin does this itself because on Android the panel that started the
+// sign-in is navigated away (or frozen in the background) while the user
+// approves in the browser, so no poll would ever ask the plugin for the token.
+// CPA watches its auth directory and loads the file like any other plugin
+// credential. The document matches the shape CPA itself writes: the stored
+// credential plus the host-managed identity keys.
+func writeDeviceAuthFile(c credential) (string, error) {
+	dir := strings.TrimSpace(knownAuthDir())
+	if dir == "" || !c.valid() {
+		return "", errors.New("OpenCode Zen auth directory is unavailable")
+	}
+	name := authIDFor(c)
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return "", errors.New("invalid OpenCode Zen auth file name")
+	}
+	document := map[string]any{}
+	if raw, err := json.Marshal(c); err == nil {
+		_ = json.Unmarshal(raw, &document)
+	}
+	document["type"] = credentialProvider
+	document["oauth_provider"] = credentialProvider
+	document["email"] = firstNonEmpty(c.Email, authLabel)
+	document["disabled"] = false
+	raw, err := json.Marshal(document)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".opencode-zen-oauth-*")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	_, err = tmp.Write(raw)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Chmod(tmpName, 0o600)
+	}
+	path := filepath.Join(dir, name)
+	if err == nil {
+		err = os.Rename(tmpName, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	return path, nil
+}

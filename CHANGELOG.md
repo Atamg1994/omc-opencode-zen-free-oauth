@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.1 — Android device-flow sign-in and email identities
+
+- The plugin finishes a device sign-in on its own: a background watcher polls
+  OpenCode and writes the finished credential into CPA's auth directory. On a
+  phone the WebView panel is navigated to opencode.ai (or frozen) while the code
+  is approved, so the panel poll never returns and the dialog used to wait
+  forever with no account saved.
+- The sign-in window now follows the device code lifetime (`expires_in`, 10 min)
+  plus a 2-minute grace instead of being cut at 5 minutes.
+- Auth ids and file names are the account email
+  (`opencode-zen-oauth-<email>.json`), like the neighbouring plugins, with the
+  credential label also set to the email. The token hash remains only as a
+  fallback when the email lookup fails.
+- The desktop-only `return_window` parameter is no longer added to the
+  verification URL.
+
 ## v0.2.0 — отдельный плагин `OpenCode Zen Free OAuth`
 
 Форк выделен в самостоятельный плагин, чтобы не дублировать и не занимать id

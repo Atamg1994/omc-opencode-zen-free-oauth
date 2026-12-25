@@ -1,0 +1,77 @@
+name: Android test build
+
+# Builds only the device target (linux/arm64) for the phone.
+on:
+  push:
+    branches:
+      - 'test/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLUGIN_ID: omc-opencode-zen-free-oauth
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Offline release tooling tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+      - name: Download modules
+        working-directory: go
+        run: go mod download
+      - name: Offline tests
+        working-directory: go
+        run: GOPROXY=off GOSUMDB=off go test ./...
+      - name: Offline vet
+        working-directory: go
+        run: GOPROXY=off GOSUMDB=off go vet ./...
+
+  build-arm64:
+    name: Build linux/arm64
+    needs: test
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Download modules
+        working-directory: go
+        run: go mod download
+      - name: Build shared library
+        working-directory: go
+        env:
+          GOOS: linux
+          GOARCH: arm64
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 ../.github/scripts/release_metadata.py)"
+          mkdir -p ../dist
+          CGO_ENABLED=1 GOPROXY=off GOSUMDB=off go build -trimpath -buildmode=c-shared \
+            -ldflags "-s -w -X main.pluginVersion=${VERSION}" \
+            -o "../dist/${PLUGIN_ID}.so" .
+          rm -f "../dist/${PLUGIN_ID}.h"
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+      - name: Native ABI and descriptor smoke test
+        run: python3 .github/scripts/smoke-native.py --library "dist/${PLUGIN_ID}.so" --version "${VERSION}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omc-opencode-zen-free-oauth-linux-arm64
+          path: dist/omc-opencode-zen-free-oauth.so
+          if-no-files-found: error
