@@ -27,7 +27,7 @@ plugins:
   store-sources:
     - https://raw.githubusercontent.com/omc-community/omc-plugins/main/official.json
   configs:
-    omc-opencode-zen-free:
+    omc-opencode-zen-free-oauth:
       enabled: true
       max_concurrency: 2
       opencode_version: 2.2.5
@@ -38,49 +38,49 @@ plugins:
       # exclude_models: [big-pickle]
 ```
 
-Use CPA's plugin store to install `omc-opencode-zen-free`, or call:
+Use CPA's plugin store to install `omc-opencode-zen-free-oauth`, or call:
 
 ```text
-POST /v0/management/plugin-store/omc-opencode-zen-free/install
-POST /v8/management/plugins/store/omc-opencode-zen-free/install
+POST /v0/management/plugin-store/omc-opencode-zen-free-oauth/install
+POST /v8/management/plugins/store/omc-opencode-zen-free-oauth/install
 ```
 
 Add `?version=<version>` to install a specific release. The store requires the
-release to carry `omc-opencode-zen-free_<version>_<os>_<arch>.zip` and
+release to carry `omc-opencode-zen-free-oauth_<version>_<os>_<arch>.zip` and
 `checksums.txt`, and verifies the archive against the checksum before unpacking it.
 
 The archive contains one library file and is installed under
-`<plugins-dir>/<os>/<arch>/` as `omc-opencode-zen-free-v<version>.so`, `.dylib` or
+`<plugins-dir>/<os>/<arch>/` as `omc-opencode-zen-free-oauth-v<version>.so`, `.dylib` or
 `.dll`, depending on the target platform: the installed version is part of the
 file name. CPA also loads a hand-placed unversioned
-`omc-opencode-zen-free.so`; that file carries no version, so a pinned version in
+`omc-opencode-zen-free-oauth.so`; that file carries no version, so a pinned version in
 `plugins.configs` does not match it. Restart CPA if it reports that the loaded
 plugin must be replaced.
 
 Manual layout, for the version you install:
 
 ```text
-<plugins-dir>/linux/amd64/omc-opencode-zen-free-v<version>.so
-<plugins-dir>/linux/arm64/omc-opencode-zen-free-v<version>.so
-<plugins-dir>/darwin/amd64/omc-opencode-zen-free-v<version>.dylib
-<plugins-dir>/darwin/arm64/omc-opencode-zen-free-v<version>.dylib
-<plugins-dir>/windows/amd64/omc-opencode-zen-free-v<version>.dll
-<plugins-dir>/windows/arm64/omc-opencode-zen-free-v<version>.dll
+<plugins-dir>/linux/amd64/omc-opencode-zen-free-oauth-v<version>.so
+<plugins-dir>/linux/arm64/omc-opencode-zen-free-oauth-v<version>.so
+<plugins-dir>/darwin/amd64/omc-opencode-zen-free-oauth-v<version>.dylib
+<plugins-dir>/darwin/arm64/omc-opencode-zen-free-oauth-v<version>.dylib
+<plugins-dir>/windows/amd64/omc-opencode-zen-free-oauth-v<version>.dll
+<plugins-dir>/windows/arm64/omc-opencode-zen-free-oauth-v<version>.dll
 ```
 
 ## Description declaration
 
 A release may publish an optional `<plugin_id>.omc.json` (`schema_version` 1) with
 localized descriptions. When it does, the file is
-`omc-opencode-zen-free.omc.json` and the plugin serves the same bytes at:
+`omc-opencode-zen-free-oauth.omc.json` and the plugin serves the same bytes at:
 
 ```text
-GET /v0/resource/plugins/omc-opencode-zen-free/omc.json
+GET /v0/resource/plugins/omc-opencode-zen-free-oauth/omc.json
 ```
 
 The parts that matter here:
 
-- `plugin_id` is `omc-opencode-zen-free`, and `plugin_version` is the release
+- `plugin_id` is `omc-opencode-zen-free-oauth`, and `plugin_version` is the release
   version without a leading `v`. A document naming another id or version is
   ignored, not guessed at.
 - `i18n.description` may contain any subset of `zh`, `en`, `zh-Hant` and `ms`; each
@@ -103,7 +103,7 @@ cd go
 go mod download
 GOPROXY=off GOSUMDB=off go test ./...
 GOPROXY=off GOSUMDB=off go vet ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free-oauth.so .
 ```
 
 Name the output with your platform's suffix: `.so` on Linux, `.dylib` on macOS,
@@ -117,12 +117,12 @@ The plugin registers **one keyless OAuth login entry**:
 
 | Entry identifier | Service | Credential |
 | --- | --- | --- |
-| `opencode-zen-free` | OpenCode Zen's free tier | the shared public key |
+| `opencode-zen-free-oauth` | OpenCode Zen's free tier | the shared public key |
 
 Start a login through CPA's shared OAuth endpoint:
 
 ```text
-GET /v8/management/oauth/auth-url?provider=opencode-zen-free
+GET /v8/management/oauth/auth-url?provider=opencode-zen-free-oauth
 ```
 
 The caller must supply the management key in the `Authorization: Bearer ...`
@@ -136,8 +136,8 @@ header. Do not put the key in a URL.
    page to complete, and nothing is submitted there.
 2. The panel polls `GET /v8/management/oauth/status?state=<opaque-state>`. The
    **first poll succeeds** and returns the credential.
-3. The credential is saved as `opencode-zen-free-public.json` with
-   `"type": "opencode-zen-free"` and `{"access":"public"}`.
+3. The credential is saved as `opencode-zen-free-oauth-public.json` with
+   `"type": "opencode-zen-free-oauth"` and `{"access":"public"}`.
 
 The flow is stateless. A poll after a plugin restart, or a second poll after a
 successful one, still receives the same credential. The state carries only its own
@@ -151,7 +151,7 @@ handled by CPA; the plugin does not implement a separate cancellation endpoint.
 
 ### Credential
 
-The saved file is fixed-name `opencode-zen-free-public.json`:
+The saved file is fixed-name `opencode-zen-free-oauth-public.json`:
 
 | Field | Meaning |
 | --- | --- |
@@ -160,7 +160,7 @@ The saved file is fixed-name `opencode-zen-free-public.json`:
 There is no refresh token and no expiry. A refresh request answers the same
 credential, and the host is told not to schedule another. Signing in again replaces
 the same file rather than adding a second account, because only one public identity
-exists. An existing `"type": "opencode-zen-free"` auth file is recognized and
+exists. An existing `"type": "opencode-zen-free-oauth"` auth file is recognized and
 republished when CPA imports it.
 
 Personal Zen keys do not belong here. Use CPA's built-in OpenCode Zen provider, or
@@ -180,7 +180,7 @@ Model ids are Zen's ids, lowercased for CPA routing. The plugin reads:
 
 The list is reused for one minute. A request for a model the last list did not
 have asks the list again, at most once a minute. The last good list is written to
-`<auth-dir>/.opencode-zen-free-models.json` and read back after a restart, so a
+`<auth-dir>/.opencode-zen-free-oauth-models.json` and read back after a restart, so a
 network hiccup at start-up does not fall back to the shipped bootstrap. The
 bootstrap list is only a first-run answer when Zen cannot be read at all.
 
@@ -334,12 +334,12 @@ Other behaviour worth knowing:
 ## Quota
 
 ```text
-GET  /v8/management/plugins/omc-opencode-zen-free/quota
-POST /v8/management/plugins/omc-opencode-zen-free/quota
+GET  /v8/management/plugins/omc-opencode-zen-free-oauth/quota
+POST /v8/management/plugins/omc-opencode-zen-free-oauth/quota
 {"auth_index":"<auth index>"}
 ```
 
-`GET` describes the provider: `opencode-zen-free`, display name
+`GET` describes the provider: `opencode-zen-free-oauth`, display name
 `OpenCode Zen Free`, reset not supported. `POST` answers the plan name
 `OpenCode Zen Free` and **no buckets**.
 
@@ -351,10 +351,10 @@ allowance is spent learns it from the `429` on the next request.
 ## Troubleshooting
 
 - **The provider is absent:** enable the global `plugins` switch and
-  `plugins.configs.omc-opencode-zen-free.enabled`, then restart CPA if the library
+  `plugins.configs.omc-opencode-zen-free-oauth.enabled`, then restart CPA if the library
   was replaced.
-- **`unknown login entry: use opencode-zen-free`:** the login was started with
-  another provider key. Start it from the `opencode-zen-free` entry.
+- **`unknown login entry: use opencode-zen-free-oauth`:** the login was started with
+  another provider key. Start it from the `opencode-zen-free-oauth` entry.
 - **The panel shows a link to the project README after starting a sign-in:** that
   is expected. The free tier needs no browser page; the link is the plugin's
   explanation because CPA's OAuth panel refuses an empty URL. The first poll

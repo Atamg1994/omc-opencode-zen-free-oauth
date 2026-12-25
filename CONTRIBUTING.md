@@ -1,6 +1,6 @@
 # Contributing to OMC OpenCode Zen Free
 
-`omc-opencode-zen-free` is part of the [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa)
+`omc-opencode-zen-free-oauth` is part of the [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa)
 ecosystem. It provides OpenCode Zen's free models to CLIProxyAPI (CPA): keyless
 public-credential sign-in, free-model discovery, OpenAI-compatible execution, tool
 call preservation, and normalized quota metadata.
@@ -32,7 +32,7 @@ GOPROXY=off GOSUMDB=off go test ./...
 GOPROXY=off GOSUMDB=off go vet ./...
 
 # Build the native shared library for your current platform
-CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free-oauth.so .
 ```
 
 Use `.dylib` on macOS and `.dll` on Windows. `build/` is ignored by git.
@@ -150,8 +150,8 @@ Verification:
 - **Chinese translations**: User-facing documentation provides a Chinese mirror
   (`README.zh-CN.md`). Keep the English and Chinese versions in sync.
 - **Domain vocabulary**: Preserve exact upstream and CPA terminology:
-  - Provider identifier: `opencode-zen-free`
-  - Plugin identifier: `omc-opencode-zen-free`
+  - Provider identifier: `opencode-zen-free-oauth`
+  - Plugin identifier: `omc-opencode-zen-free-oauth`
   - Credential: the shared public key, `public`
   - Service: OpenCode Zen, its free tier
   - Client identity: OpenCode's `User-Agent`, session id, project id, and

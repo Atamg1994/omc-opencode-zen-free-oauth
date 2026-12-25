@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
 
-PLUGIN_ID = "omc-opencode-zen-free"
+PLUGIN_ID = "omc-opencode-zen-free-oauth"
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
     ("linux", "amd64"): "so",

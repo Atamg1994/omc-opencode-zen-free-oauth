@@ -25,7 +25,7 @@ func TestRegistrationContract(t *testing.T) {
 		t.Fatalf("schema = %v", reg["schema_version"])
 	}
 	meta := reg["metadata"].(pluginapi.Metadata)
-	if meta.Name != "OMC OpenCode Zen Free" || meta.Version != pluginVersion {
+	if meta.Name != "OpenCode Zen Free OAuth" || meta.Version != pluginVersion {
 		t.Fatalf("metadata = %+v", meta)
 	}
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
@@ -102,7 +102,7 @@ func TestLoginRPCIsWired(t *testing.T) {
 
 func TestParseAuthReadsPersistedFile(t *testing.T) {
 	resetPluginState()
-	body := []byte(`{"type":"opencode-zen-free","access":"oc_persisted_access","refresh":"oc_persisted_refresh","expires":4102444800000}`)
+	body := []byte(`{"type":"opencode-zen-free-oauth","access":"oc_persisted_access","refresh":"oc_persisted_refresh","expires":4102444800000}`)
 	req, _ := json.Marshal(pluginapi.AuthParseRequest{Provider: credentialProvider, FileName: "opencode-zen-personal.json", RawJSON: body})
 	out, err := handleMethod("auth.parse", req)
 	if err != nil {
@@ -118,6 +118,27 @@ func TestParseAuthReadsPersistedFile(t *testing.T) {
 	var c credential
 	if json.Unmarshal(resp.Auth.StorageJSON, &c) != nil || c.Access != "oc_persisted_access" || c.Refresh != "oc_persisted_refresh" {
 		t.Fatalf("credential = %+v", c)
+	}
+}
+
+func TestParseAuthMigratesLegacyProvider(t *testing.T) {
+	resetPluginState()
+	body := []byte(`{"type":"opencode-zen-free","access":"oc_legacy_access","refresh":"oc_legacy_refresh","expires":4102444800000}`)
+	req, _ := json.Marshal(pluginapi.AuthParseRequest{Provider: legacyCredentialProvider, FileName: "opencode-zen-legacy.json", RawJSON: body})
+	out, err := handleMethod("auth.parse", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := out.(pluginapi.AuthParseResponse)
+	if !resp.Handled || resp.Auth.Provider != credentialProvider {
+		t.Fatalf("parse = %+v", resp)
+	}
+	if resp.Auth.Metadata["type"] != credentialProvider || resp.Auth.Metadata["oauth_provider"] != credentialProvider {
+		t.Fatalf("metadata = %+v", resp.Auth.Metadata)
+	}
+	var c credential
+	if json.Unmarshal(resp.Auth.StorageJSON, &c) != nil || c.Access != "oc_legacy_access" || c.Refresh != "oc_legacy_refresh" || c.Type != "oauth" {
+		t.Fatalf("migrated storage = %s", resp.Auth.StorageJSON)
 	}
 }
 

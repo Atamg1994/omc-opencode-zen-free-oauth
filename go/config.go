@@ -54,7 +54,7 @@ func configure(raw []byte) error {
 		}
 	}
 	if c.MaxConcurrency < 1 || c.MaxConcurrency > 100 {
-		return fmt.Errorf("invalid opencode-zen-free plugin configuration: max_concurrency must be 1-100")
+		return fmt.Errorf("invalid opencode-zen-free-oauth plugin configuration: max_concurrency must be 1-100")
 	}
 	var err error
 	if c.OpenCodeVersion, err = cleanVersion(c.OpenCodeVersion, "opencode_version"); err != nil {
@@ -89,7 +89,7 @@ func cleanModelList(values []string) ([]string, error) {
 				continue
 			}
 			if len(id) > 128 || !modelIDLike.MatchString(id) {
-				return nil, fmt.Errorf("invalid opencode-zen-free plugin configuration: exclude_models entry %q is not a model id", part)
+				return nil, fmt.Errorf("invalid opencode-zen-free-oauth plugin configuration: exclude_models entry %q is not a model id", part)
 			}
 			if _, ok := seen[id]; ok {
 				continue
@@ -129,10 +129,10 @@ var versionLike = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,6}$`)
 func cleanVersion(value, field string) (string, error) {
 	v := strings.TrimSpace(value)
 	if v == "" {
-		return "", fmt.Errorf("invalid opencode-zen-free plugin configuration: %s must not be empty", field)
+		return "", fmt.Errorf("invalid opencode-zen-free-oauth plugin configuration: %s must not be empty", field)
 	}
 	if !versionLike.MatchString(v) {
-		return "", fmt.Errorf("invalid opencode-zen-free plugin configuration: %s must be a release version such as 2.6.7", field)
+		return "", fmt.Errorf("invalid opencode-zen-free-oauth plugin configuration: %s must be a release version such as 2.6.7", field)
 	}
 	return v, nil
 }

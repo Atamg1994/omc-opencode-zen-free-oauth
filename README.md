@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" width="96" height="96" alt="OMC OpenCode Zen Free logo">
+  <img src="assets/logo.png" width="96" height="96" alt="OpenCode Zen Free OAuth logo">
 </p>
 
-<h1 align="center">OMC OpenCode Zen Free</h1>
+<h1 align="center">OpenCode Zen Free OAuth</h1>
 
 <p align="center">
   <a href="https://github.com/WizisCool/oh-my-cpa">
@@ -19,8 +19,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/omc-community/omc-opencode-zen-free/releases"><img src="https://img.shields.io/github/v/release/omc-community/omc-opencode-zen-free?label=release" alt="Release"></a>
-  <a href="https://github.com/omc-community/omc-opencode-zen-free/actions/workflows/build.yml"><img src="https://github.com/omc-community/omc-opencode-zen-free/actions/workflows/build.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Atamg1994/omc-opencode-zen-free-oauth/releases"><img src="https://img.shields.io/github/v/release/Atamg1994/omc-opencode-zen-free-oauth?label=release" alt="Release"></a>
+  <a href="https://github.com/Atamg1994/omc-opencode-zen-free-oauth/actions/workflows/build.yml"><img src="https://github.com/Atamg1994/omc-opencode-zen-free-oauth/actions/workflows/build.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/CLIProxyAPI-v8+-4f46e5" alt="CLIProxyAPI v8+">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
 </p>
@@ -29,66 +29,65 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-OMC OpenCode Zen Free adds the `opencode-zen-free` provider to CLIProxyAPI. It
-signs in with the one public credential Zen's free tier accepts, discovers the
-free models Zen lists today, and sends each request as OpenCode itself sends it,
-with no separate process and no personal Zen API key.
+OpenCode Zen Free OAuth adds the `opencode-zen-free-oauth` provider to
+CLIProxyAPI. It signs in with your personal OpenCode account through OpenCode
+Desktop's OAuth device flow, discovers the free models Zen lists today, and
+sends each request exactly as OpenCode Desktop 2.6.7 does: desktop headers,
+gzip bodies and agent tool-name aliasing, with no separate process.
 
 The plugin is developed and maintained as part of the
 [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa) ecosystem, the self-hosted
 control plane and usage console for CLIProxyAPI.
 
-> **Personal OAuth fork (`v0.1.5`)**: this fork signs in with a personal OpenCode
-> account through the desktop device flow and sends OpenCode Desktop 2.6.7
-> headers instead of the shared `Bearer public` credential. See
+> **Separate plugin (`v0.2.0`)**: this fork is published under its own id
+> `omc-opencode-zen-free-oauth` and provider key `opencode-zen-free-oauth`, so it
+> can coexist with the original `omc-opencode-zen-free` plugin. Existing
+> personal auth files of the previous plugin migrate on reload. See
 > [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
-## One public identity, no key
+## Personal OpenCode OAuth, no shared key
 
-Zen's free tier is not a paid plan and has no account-specific key. Every
-OpenCode install sends `Bearer public`, and a key made under a personal OpenCode
-account does nothing there. The plugin therefore registers one keyless sign-in
-entry: there is no key field, and the first poll completes the flow.
+This plugin signs in through OpenCode Desktop's own OAuth device flow
+(`client_id: opencode-desktop`). It stores your personal `access`/`refresh`
+token (CPA auth file, or OpenCode's `auth.json` / `opencode.db`, or explicit
+`auth_file`), refreshes it automatically before expiry, and sends it as Bearer.
+Each personal OpenCode account is its own credential, so several accounts can
+coexist.
 
-The credential it stores is the public identity itself. Signing in again replaces
-the same auth file instead of adding a second account, because no second account
-can exist. CPA's OAuth panel requires a plugin flow to return a URL, so the
-sign-in button names this project's explanation of the keyless identity; nothing
-has to be done there, because the panel's first poll already returns the
-credential.
+Existing auth files from the previous provider key (`"type":
+"opencode-zen-free"`) are still accepted and are rewritten to
+`opencode-zen-free-oauth` on reload, so a personal token keeps working without a
+new sign-in. The legacy shared `public` value is never sent.
 
 Personal Zen keys still belong to CPA's built-in OpenCode Zen provider (or
-OpenCode's own `opencode` provider), which takes several keys. This plugin is only
-the shared free tier. That shared allowance is credential-wide: a spent
-`FreeUsageLimitError` cools every free model the public credential reaches on
-**CPA v8.0.62+**; an older host cools only the reporting model.
+OpenCode's own `opencode` provider), which takes several keys. This plugin is
+only the free tier with a personal OpenCode OAuth token.
 
 ## What Zen requires, and what the plugin does
 
 Zen's free tier answers a request only when it is OpenCode's own. The plugin
-sends exactly what OpenCode 2 sends, header for header and in its order:
+sends exactly what OpenCode Desktop 2.6.7 sends, header for header and in its
+order:
 
-- OpenCode's `User-Agent` (`opencode/latest/<version>/cli`), in the shape 2.2.5
-  sent, with the version kept current from OpenCode's own updater rather than
-  frozen in a release.
-- Its `b3` and `traceparent` trace headers, one trace a conversation and a new
-  span each request.
-- Its project id, `sha1("directory:" + folder)`, or the repository's remote when
-  the folder is a repository this host can read.
-- Its session id under `x-opencode-session`, `x-opencode-session-id`,
-  `x-session-affinity` and `x-session-id`, in OpenCode's own id shape.
+- OpenCode's desktop `User-Agent` (`opencode/latest/<version>/desktop`, default
+  `2.6.7`) and `x-opencode-client: desktop`.
+- Its session id under `x-opencode-session`, in OpenCode's own `ses_…` shape.
+- `Accept: */*`, `Content-Type: application/json` and a gzip-compressed body
+  with `Content-Encoding: gzip`.
 - The `<env>` block every OpenCode prompt ends with, naming the working directory
   the agent's prompt states (or this host's home folder when it names none). A
   literal placeholder there is refused, so the block always names a path.
-- The five core OpenCode tools (`edit`, `glob`, `grep`, `read`, `shell`) when the
-  agent did not declare them, described as not available.
+- The seven core OpenCode tools (`bash`, `edit`, `glob`, `grep`, `read`, `shell`,
+  `write`) when the agent did not declare them, described as not available; every
+  other agent tool is sent under a neutral `tool_N` alias and restored on the
+  way back, in streaming and non-streaming responses alike.
 
 A model Zen no longer gives free is answered as an unknown model naming the free
 ones, not as a credential failure, so CPA can route the request elsewhere.
 
 ## Features
 
-- Keyless sign-in with the shared `public` credential.
+- Personal OpenCode OAuth device-flow sign-in with automatic token refresh.
 - Free-model discovery from Zen's live list, which carries each model's limits,
   modalities, reasoning levels and the protocol it is asked at. The list is read
   at most once a minute and persisted across restarts; models.dev's v2 catalog and the
@@ -111,7 +110,8 @@ ones, not as a credential failure, so CPA can route the request elsewhere.
 - A stream Zen closes before its `[DONE]` ends as an ordinary stop that says it
   was cut short, when the reply said something and no tool call is unfinished.
 - Per-credential concurrency control.
-- Import of an existing `"type": "opencode-zen-free"` auth file.
+- Import of an existing `"type": "opencode-zen-free-oauth"` auth file, and
+  migration of legacy `"type": "opencode-zen-free"` auth files.
 - Error mapping that keeps the shared-allowance 429 and an identity 403 on their
   own status codes instead of folding them into a generic upstream failure. A limit
   also states how long it still runs — the upstream's `Retry-After` when it sends
@@ -127,15 +127,15 @@ plugins:
   enabled: true
   dir: /path/to/plugins
   store-sources:
-    - https://raw.githubusercontent.com/omc-community/omc-plugins/main/official.json
+    - https://raw.githubusercontent.com/Atamg1994/omc-opencode-zen-free-oauth/main/registry.json
   configs:
-    omc-opencode-zen-free:
+    omc-opencode-zen-free-oauth:
       enabled: true
 ```
 
-Then install `omc-opencode-zen-free` from the plugin store and open its sign-in
-tile in your panel. The store and shared-library name is `omc-opencode-zen-free`;
-the CPA credential provider identifier is `opencode-zen-free`. See
+Then install `omc-opencode-zen-free-oauth` from the plugin store and open its sign-in
+tile in your panel. The store and shared-library name is `omc-opencode-zen-free-oauth`;
+the CPA credential provider identifier is `opencode-zen-free-oauth`. See
 [docs/USAGE.md](docs/USAGE.md) for sign-in, configuration, model and error
 details.
 
@@ -146,7 +146,7 @@ Releases are created by GitHub Actions whenever a `v*` tag is pushed.
 | Field | Type | Default | Values |
 | --- | --- | --- | --- |
 | `max_concurrency` | integer | `2` | 1–100 requests per credential |
-| `opencode_version` | string | `2.2.5` | OpenCode release the client claims when its updater cannot be read |
+| `opencode_version` | string | `2.6.7` | OpenCode Desktop release the client claims when its updater cannot be read |
 | `exclude_models` | array | `[]` | Model ids this plugin never advertises |
 
 Zen's free tier refuses the exact `User-Agent` older OpenCode releases sent, so
@@ -207,7 +207,7 @@ A local native build for the current machine:
 
 ```sh
 cd go
-CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free-oauth.so .
 ```
 
 Use `.dylib` on macOS and `.dll` on Windows. `build/` is ignored by git.
@@ -215,20 +215,20 @@ Use `.dylib` on macOS and `.dll` on Windows. `build/` is ignored by git.
 The release workflow builds these artifacts from a tag:
 
 ```text
-omc-opencode-zen-free_<version>_linux_amd64.zip
-omc-opencode-zen-free_<version>_linux_arm64.zip
-omc-opencode-zen-free_<version>_darwin_amd64.zip
-omc-opencode-zen-free_<version>_darwin_arm64.zip
-omc-opencode-zen-free_<version>_windows_amd64.zip
-omc-opencode-zen-free_<version>_windows_arm64.zip
+omc-opencode-zen-free-oauth_<version>_linux_amd64.zip
+omc-opencode-zen-free-oauth_<version>_linux_arm64.zip
+omc-opencode-zen-free-oauth_<version>_darwin_amd64.zip
+omc-opencode-zen-free-oauth_<version>_darwin_arm64.zip
+omc-opencode-zen-free-oauth_<version>_windows_amd64.zip
+omc-opencode-zen-free-oauth_<version>_windows_arm64.zip
 checksums.txt
-omc-opencode-zen-free.omc.json
+omc-opencode-zen-free-oauth.omc.json
 ```
 
-Each archive contains the correctly named `omc-opencode-zen-free.so`,
-`omc-opencode-zen-free.dylib` or `omc-opencode-zen-free.dll` at its root.
+Each archive contains the correctly named `omc-opencode-zen-free-oauth.so`,
+`omc-opencode-zen-free-oauth.dylib` or `omc-opencode-zen-free-oauth.dll` at its root.
 `checksums.txt` covers every archive, and the plugin store verifies the archive it
-downloads against it. `omc-opencode-zen-free.omc.json` is the optional description
+downloads against it. `omc-opencode-zen-free-oauth.omc.json` is the optional description
 declaration described in [docs/USAGE.md](docs/USAGE.md); the bytes it publishes
 are the same bytes the plugin embeds and serves.
 

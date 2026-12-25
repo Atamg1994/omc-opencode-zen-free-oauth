@@ -15,5 +15,5 @@ credentials*.json
 secrets/
 __pycache__/
 .pi/
-.opencode-zen-free-models.json
-go/omc-opencode-zen-free
+.opencode-zen-free-oauth-models.json
+go/omc-opencode-zen-free-oauth

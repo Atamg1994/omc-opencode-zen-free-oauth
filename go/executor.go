@@ -177,7 +177,7 @@ func execute(req pluginapi.ExecutorRequest, sender httpSender) (pluginapi.Execut
 		Payload: payload,
 		Headers: http.Header{"Content-Type": {"application/json"}},
 		Metadata: map[string]any{
-			"upstream_host":  "opencode-zen-free",
+			"upstream_host":  credentialProvider,
 			"upstream_model": plan.Model.Key,
 		},
 	}, nil

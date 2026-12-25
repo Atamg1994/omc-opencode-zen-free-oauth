@@ -3,7 +3,7 @@
 set -euo pipefail
 VERSION="$(python3 .github/scripts/release_metadata.py)"
 make package
-python3 .github/scripts/smoke-native.py --library "build/omc-opencode-zen-free.$(go env GOOS | sed 's/darwin/dylib/;s/linux/so/;s/windows/dll/')" --version "${VERSION}"
+python3 .github/scripts/smoke-native.py --library "build/omc-opencode-zen-free-oauth.$(go env GOOS | sed 's/darwin/dylib/;s/linux/so/;s/windows/dll/')" --version "${VERSION}"
 
 if make build VERSION=0.0.0-dev >build/rejected-version.log 2>&1; then
   echo 'ERROR: explicit mismatched VERSION was accepted' >&2

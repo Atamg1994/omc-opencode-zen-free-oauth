@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "plugin_id": "omc-opencode-zen-free",
-  "plugin_version": "0.1.5",
+  "plugin_id": "omc-opencode-zen-free-oauth",
+  "plugin_version": "0.2.0",
   "i18n": {
     "description": {
-      "zh": "专为 Oh-My-CPA 适配，兼容 CLIProxyAPI 的 OpenCode Zen 免费模型提供商插件，使用共享的 public 凭证免密钥登录，自动发现 Zen 当前的免费模型，以 OpenCode 客户端身份发送 OpenAI 兼容请求，并保留工具调用与流式输出。可通过 CPA 原生面板安装；OMC 声明为可选增强。",
-      "en": "OpenCode Zen free-model provider adapted for Oh-My-CPA and compatible with CLIProxyAPI, with keyless public-credential sign-in, discovery of Zen's current free models, OpenCode-identity OpenAI-compatible execution, and preserved tool calls and streaming. Installable through the native CPA panel; the OMC declaration is an optional enhancement.",
-      "zh-Hant": "專為 Oh-My-CPA 適配，相容 CLIProxyAPI 的 OpenCode Zen 免費模型提供者外掛，使用共享的 public 憑證免金鑰登入，自動探索 Zen 目前的免費模型，以 OpenCode 用戶端身分傳送 OpenAI 相容請求，並保留工具呼叫與串流輸出。可透過 CPA 原生面板安裝；OMC 宣告為選用增強功能。",
-      "ms": "Penyedia model percuma OpenCode Zen yang disesuaikan untuk Oh-My-CPA dan serasi dengan CLIProxyAPI, dengan log masuk kredensial awam tanpa kunci, penemuan model percuma Zen semasa, pelaksanaan serasi OpenAI dengan identiti OpenCode, serta panggilan alat dan penstriman yang dikekalkan. Boleh dipasang melalui panel CPA asli; deklarasi OMC ialah penambahbaikan pilihan."
+      "zh": "面向 Oh-My-CPA 与 CLIProxyAPI 的 OpenCode Zen 免费模型提供商插件：使用个人 OpenCode OAuth 设备码登录，按 OpenCode Desktop 2.6.7 发送请求，支持工具名映射以及 SSE 流中断的优雅收尾。",
+      "en": "OpenCode Zen free-model provider for Oh-My-CPA and CLIProxyAPI that signs in with a personal OpenCode OAuth device flow, sends OpenCode Desktop 2.6.7 requests, aliases agent tool names, and finishes truncated SSE streams gracefully.",
+      "zh-Hant": "專為 Oh-My-CPA 與 CLIProxyAPI 的 OpenCode Zen 免費模型提供商外掛：使用個人 OpenCode OAuth 裝置碼登入，依 OpenCode Desktop 2.6.7 發送請求，支援工具名稱對應與 SSE 串流中斷的優雅收尾。",
+      "ms": "Penyedia model percuma OpenCode Zen untuk Oh-My-CPA dan CLIProxyAPI yang log masuk melalui aliran peranti OAuth OpenCode peribadi, menghantar permintaan seperti OpenCode Desktop 2.6.7, memetakan nama alat agen, dan menamatkan strim SSE yang terputus dengan anggun."
     }
   }
 }

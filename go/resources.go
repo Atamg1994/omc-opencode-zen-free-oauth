@@ -7,13 +7,14 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginStoreID = "omc-opencode-zen-free"
+const pluginStoreID = "omc-opencode-zen-free-oauth"
+const legacyPluginStoreID = "omc-opencode-zen-free"
 const resourcePrefix = "/v0/resource/plugins/" + pluginStoreID
 
 // publicAssetBaseURL is the published location of the same artwork the resource
 // routes serve. OAuth entry logos use it because a panel reads a plugin logo as a
 // document, and the store manifests are URLs too.
-const publicAssetBaseURL = "https://raw.githubusercontent.com/omc-community/omc-opencode-zen-free/refs/heads/main/assets/"
+const publicAssetBaseURL = "https://raw.githubusercontent.com/Atamg1994/omc-opencode-zen-free-oauth/refs/heads/main/assets/"
 
 // pluginLogo is the plugin's own face in a store: the OMC sticker that carries
 // the OpenCode Zen mark.

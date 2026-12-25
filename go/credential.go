@@ -22,7 +22,12 @@ import (
 
 // credentialProvider is the provider key every credential this plugin writes
 // carries, and the identifier CPA routes executions and quota by.
-const credentialProvider = "opencode-zen-free"
+const credentialProvider = "opencode-zen-free-oauth"
+
+// legacyCredentialProvider is the provider key older releases of this plugin
+// wrote into auth files. It is still claimed so those personal tokens migrate
+// instead of requiring a fresh sign-in.
+const legacyCredentialProvider = "opencode-zen-free"
 
 // legacyPublicKey is the shared key older releases sent. A credential carrying
 // it is migrated to the personal OAuth token from the local OpenCode auth file.
@@ -30,7 +35,7 @@ const legacyPublicKey = "public"
 
 // authFileNamePrefix names the persisted auth file. The rest of the name is
 // derived from the access token, so several personal accounts can coexist.
-const authFileNamePrefix = "opencode-zen-"
+const authFileNamePrefix = "opencode-zen-oauth-"
 
 // credential is the persisted auth storage: the personal OpenCode OAuth token
 // (or an API key) and the refresh material OpenCode wrote next to it.
@@ -105,7 +110,7 @@ func parseCredentialObject(raw []byte) (credential, bool) {
 	if c, ok := credentialFromMap(object); ok {
 		return c, true
 	}
-	for _, key := range []string{"opencode", credentialProvider, "opencode-go"} {
+	for _, key := range []string{"opencode", credentialProvider, legacyCredentialProvider, "opencode-go"} {
 		if entry, ok := object[key].(map[string]any); ok {
 			if c, ok := credentialFromMap(entry); ok {
 				return c, true
@@ -308,7 +313,7 @@ func parseCredentialFile(raw []byte) (credential, bool) {
 	if json.Unmarshal(raw, &object) != nil || object == nil {
 		return credential{}, false
 	}
-	for _, key := range []string{"opencode", credentialProvider} {
+	for _, key := range []string{"opencode", credentialProvider, legacyCredentialProvider} {
 		if entry, ok := object[key].(map[string]any); ok {
 			if c, ok := credentialFromMap(entry); ok {
 				return c, true

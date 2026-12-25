@@ -261,7 +261,7 @@ func fetchAccountEmail(sender httpSender, access string) string {
 // knows only the plugin key; the store identifier is not a login entry.
 func loginEntry(provider string) error {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "", credentialProvider, pluginStoreID:
+	case "", credentialProvider, legacyCredentialProvider, pluginStoreID, legacyPluginStoreID:
 		return nil
 	default:
 		return fmt.Errorf("unknown login entry: use %s", credentialProvider)
@@ -405,8 +405,9 @@ func refreshCredentialWithSender(req pluginapi.AuthRefreshRequest, sender httpSe
 	}, nil
 }
 
-// parseAuth recognizes an existing "type": "opencode-zen-free" auth file and
-// republishes it, keeping the personal token it holds.
+// parseAuth recognizes auth files this plugin or its predecessor persisted, so
+// an existing personal token keeps working after the plugin id and provider key
+// became opencode-zen-free-oauth.
 func parseAuth(req pluginapi.AuthParseRequest) pluginapi.AuthParseResponse {
 	if err := loginEntry(req.Provider); err != nil {
 		return pluginapi.AuthParseResponse{}
@@ -414,7 +415,11 @@ func parseAuth(req pluginapi.AuthParseRequest) pluginapi.AuthParseResponse {
 	var persisted struct {
 		Type string `json:"type"`
 	}
-	if json.Unmarshal(req.RawJSON, &persisted) != nil || persisted.Type != credentialProvider {
+	if json.Unmarshal(req.RawJSON, &persisted) != nil {
+		return pluginapi.AuthParseResponse{}
+	}
+	legacy := persisted.Type == legacyCredentialProvider
+	if persisted.Type != credentialProvider && !legacy {
 		return pluginapi.AuthParseResponse{}
 	}
 	c, err := readCredential(req.RawJSON)
@@ -434,10 +439,17 @@ func parseAuth(req pluginapi.AuthParseRequest) pluginapi.AuthParseResponse {
 	// Keep a personal auth file byte-for-byte: the same JSON object also holds
 	// the host-managed metadata the management API writes (note, prefix,
 	// priority, and the rest). A legacy public file is migrated to the personal
-	// token, so the next reload does not fall back to the old shared key.
-	if stored, ok := parseCredentialObject(req.RawJSON); ok && stored.valid() {
-		a.StorageJSON = append([]byte(nil), req.RawJSON...)
+	// token, so the next reload does not fall back to the old shared key; a
+	// legacy provider type is rewritten to the new provider key.
+	if !legacy {
+		if stored, ok := parseCredentialObject(req.RawJSON); ok && stored.valid() {
+			a.StorageJSON = append([]byte(nil), req.RawJSON...)
+		} else {
+			raw, _ := json.Marshal(c)
+			a.StorageJSON = raw
+		}
 	} else {
+		c.Type = "oauth"
 		raw, _ := json.Marshal(c)
 		a.StorageJSON = raw
 	}

@@ -1,4 +1,4 @@
-PLUGIN_ID ?= omc-opencode-zen-free
+PLUGIN_ID ?= omc-opencode-zen-free-oauth
 VERSION ?= $(shell python3 .github/scripts/release_metadata.py)
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)

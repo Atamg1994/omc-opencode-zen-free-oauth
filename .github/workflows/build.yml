@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 env:
-  PLUGIN_ID: omc-opencode-zen-free
+  PLUGIN_ID: omc-opencode-zen-free-oauth
 
 jobs:
   test:

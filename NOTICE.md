@@ -2,7 +2,7 @@
 
 The plugin's OpenCode Zen protocol support is ported from the MIT-licensed
 `zen-free` package in `magpie-community/plugins`
-(`packages/zen-free`, provider id `opencode-zen-free`). The Go implementation in
+(`packages/zen-free`, provider id `opencode-zen-free-oauth`). The Go implementation in
 `go/` is independent code, but its wire behaviour follows that source and what
 OpenCode itself sends:
 

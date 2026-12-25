@@ -1,8 +1,27 @@
 # Changelog
 
+## v0.2.0 — отдельный плагин `OpenCode Zen Free OAuth`
+
+Форк выделен в самостоятельный плагин, чтобы не дублировать и не занимать id
+оригинального `omc-opencode-zen-free`:
+
+- Новый plugin/store id и имя библиотеки: `omc-opencode-zen-free-oauth`
+  (`omc-opencode-zen-free-oauth.so` / `.dll` / `.dylib`, ассеты
+  `omc-opencode-zen-free-oauth_<version>_<goos>_<goarch>.zip`).
+- Новый provider key CPA: `opencode-zen-free-oauth` (тип auth-файла,
+  `oauth_provider`, identifier executor/quota, префикс auth-файлов
+  `opencode-zen-oauth-`).
+- Миграция: старые auth-файлы `"type": "opencode-zen-free"` по-прежнему
+  принимаются и переписываются под новый provider key без повторного входа.
+- Имя плагина: `OpenCode Zen Free OAuth`, автор `Atamg1994`, репозиторий
+  `Atamg1994/omc-opencode-zen-free-oauth`.
+- Кэш списка моделей: `.opencode-zen-free-oauth-models.json`.
+- Добавлен `registry.json` в корне для подключения через `plugins.store-sources`.
+
 ## v0.1.5 — personal OAuth + OpenCode Desktop 2.6.7 emulation
 
-Форк плагина `omc-opencode-zen-free` для CLIProxyAPI / EasyCLIProxyAPI.
+Форк плагина `omc-opencode-zen-free` (позже переименован в
+`omc-opencode-zen-free-oauth`) для CLIProxyAPI / EasyCLIProxyAPI.
 Заменяет общий публичный токен `Bearer public` на личный OAuth-токен аккаунта
 OpenCode и приводит исходящие запросы к точному виду OpenCode Desktop 2.6.7.
 

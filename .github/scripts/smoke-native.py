@@ -12,8 +12,8 @@ from release_metadata import PLUGIN_ID, read_metadata
 ROOT = Path(__file__).resolve().parents[2]
 
 # The one personal OAuth sign-in entry the panel publishes.
-OAUTH_ENTRIES = (("opencode-zen-free", "OpenCode Zen", "zen.png"),)
-CREDENTIAL_PROVIDER = "opencode-zen-free"
+OAUTH_ENTRIES = (("opencode-zen-free-oauth", "OpenCode Zen", "zen.png"),)
+CREDENTIAL_PROVIDER = "opencode-zen-free-oauth"
 # Served artwork is compared against the embedded sources, so a stale or
 # swapped deployment cannot pass. Both marks are raster PNGs.
 ASSETS = (
@@ -83,12 +83,12 @@ def smoke(library, version, descriptor):
         # rather than only in the offline unit tests.
         auth = rpc("auth.identifier", {})
         if auth.get("identifier") != CREDENTIAL_PROVIDER:
-            raise ValueError("native primary OAuth identifier must be opencode-zen-free")
-        if auth.get("identifiers") != ["opencode-zen-free"]:
-            raise ValueError("native OAuth identifiers must be [opencode-zen-free]")
+            raise ValueError("native primary OAuth identifier must be opencode-zen-free-oauth")
+        if auth.get("identifiers") != [CREDENTIAL_PROVIDER]:
+            raise ValueError("native OAuth identifiers must be [opencode-zen-free-oauth]")
         credentials = auth.get("credential_providers") or []
         if CREDENTIAL_PROVIDER not in credentials:
-            raise ValueError("native credential provider opencode-zen-free must be declared")
+            raise ValueError("native credential provider opencode-zen-free-oauth must be declared")
         entries = auth.get("entries") or []
         if [entry.get("identifier") for entry in entries] != [entry_id for entry_id, _, _ in OAUTH_ENTRIES]:
             raise ValueError("native OAuth entries must match the declared identifiers")
@@ -112,7 +112,7 @@ def smoke(library, version, descriptor):
             raise ValueError("native sign-in returned a foreign credential")
         for method in ("executor.identifier", "quota.identifier"):
             if rpc(method, {}).get("identifier") != CREDENTIAL_PROVIDER:
-                raise ValueError(f"native {method} must stay on the opencode-zen-free provider key")
+                raise ValueError(f"native {method} must stay on the opencode-zen-free-oauth provider key")
         management = rpc("management.register", {})
         resources = management["resources"]
         if [entry["path"] for entry in resources] != ["/logo.png", "/zen.png", "/omc.json"] or any(entry["menu"] for entry in resources) or management.get("routes"):

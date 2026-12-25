@@ -1,4 +1,4 @@
-module github.com/omc-community/omc-opencode-zen-free
+module github.com/Atamg1994/omc-opencode-zen-free-oauth
 
 go 1.27.1
 

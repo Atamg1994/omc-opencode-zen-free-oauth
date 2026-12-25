@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "omc-opencode-zen-free-oauth",
+      "name": "OpenCode Zen Free OAuth",
+      "description": "OpenCode Zen free-model provider for CLIProxyAPI with personal OpenCode OAuth device-flow sign-in, OpenCode Desktop 2.6.7 request emulation, agent tool-name aliasing, and graceful SSE EOF handling.",
+      "author": "Atamg1994",
+      "version": "0.2.0",
+      "repository": "https://github.com/Atamg1994/omc-opencode-zen-free-oauth",
+      "logo": "https://raw.githubusercontent.com/Atamg1994/omc-opencode-zen-free-oauth/main/assets/logo.png",
+      "homepage": "https://github.com/Atamg1994/omc-opencode-zen-free-oauth",
+      "license": "MIT",
+      "tags": [
+        "Provider",
+        "OpenCode",
+        "OAuth",
+        "Free"
+      ],
+      "locales": {
+        "zh-CN": {
+          "description": "面向 CLIProxyAPI 的 OpenCode Zen 免费模型提供商插件：通过个人 OpenCode OAuth 设备码登录，模拟 OpenCode Desktop 2.6.7 请求，支持工具名映射以及 SSE 流中断的优雅收尾。"
+        }
+      }
+    }
+  ]
+}

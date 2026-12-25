@@ -145,7 +145,7 @@ func resetPluginState() {
 	// Keep tests from reading a real OpenCode auth.json on the machine running
 	// them; a test that needs a local file configures auth_file itself.
 	configMu.Lock()
-	currentConfig.AuthFile = filepath.Join(os.TempDir(), "omc-opencode-zen-free-test-missing-auth.json")
+	currentConfig.AuthFile = filepath.Join(os.TempDir(), "omc-opencode-zen-free-oauth-test-missing-auth.json")
 	configMu.Unlock()
 }
 

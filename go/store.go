@@ -22,7 +22,7 @@ import (
 // still serves this process, and losing it costs one live read.
 
 // modelsFileName is the document's name inside the auth directory.
-const modelsFileName = ".opencode-zen-free-models.json"
+const modelsFileName = ".opencode-zen-free-oauth-models.json"
 
 type storedModels struct {
 	Version int        `json:"version"`

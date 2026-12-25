@@ -20,7 +20,7 @@ func callbackSender(id string) httpSender {
 	return cpaSender{callbackID: id}
 }
 
-var pluginVersion = "0.1.5"
+var pluginVersion = "0.2.0"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
@@ -62,9 +62,9 @@ func unmarshal(raw []byte, out any) error {
 	return nil
 }
 
-// authEntries publishes the one keyless entry. Its identifier is also the value
-// persisted as oauth_provider, so a console can attribute the credential to its
-// card and a re-login finds the same entry.
+// authEntries publishes the one personal OAuth entry. Its identifier is also the
+// value persisted as oauth_provider, so a console can attribute the credential
+// to its card and a re-login finds the same entry.
 func authEntries() []pluginapi.AuthProviderEntry {
 	return []pluginapi.AuthProviderEntry{
 		{Identifier: credentialProvider, Name: authLabel, Logo: resourceAssetURL(zenMark)},
@@ -75,10 +75,10 @@ func registration() any {
 	return map[string]any{
 		"schema_version": pluginabi.SchemaVersion,
 		"metadata": pluginapi.Metadata{
-			Name:             "OMC OpenCode Zen Free",
+			Name:             "OpenCode Zen Free OAuth",
 			Version:          pluginVersion,
-			Author:           "Nolan Teh",
-			GitHubRepository: "https://github.com/omc-community/omc-opencode-zen-free",
+			Author:           "Atamg1994",
+			GitHubRepository: "https://github.com/Atamg1994/omc-opencode-zen-free-oauth",
 			Logo:             resourceAssetURL(pluginLogo),
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "max_concurrency", Type: pluginapi.ConfigFieldTypeInteger, Default: defaultMaxConcurrency, Description: "Maximum simultaneous requests per credential (default 2). Zen's free tier is shared by every user, so a small ceiling is the neighbourly default."},
@@ -118,11 +118,12 @@ func handleMethod(method string, raw []byte) (any, error) {
 	case "auth.identifier":
 		// entries is schema 10; identifiers alone keep older hosts working.
 		// credential_providers tells the host that credentials typed
-		// "opencode-zen-free" belong to this plugin.
+		// "opencode-zen-free-oauth" and the legacy "opencode-zen-free" belong to
+		// this plugin, so old personal auth files migrate on reload.
 		return map[string]any{
 			"identifier":           credentialProvider,
 			"identifiers":          []string{credentialProvider},
-			"credential_providers": []string{credentialProvider},
+			"credential_providers": []string{credentialProvider, legacyCredentialProvider},
 			"entries":              authEntries(),
 		}, nil
 	case "executor.identifier", "quota.identifier":

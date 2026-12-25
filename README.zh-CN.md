@@ -20,8 +20,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/omc-community/omc-opencode-zen-free/releases"><img src="https://img.shields.io/github/v/release/omc-community/omc-opencode-zen-free?label=release" alt="Release"></a>
-  <a href="https://github.com/omc-community/omc-opencode-zen-free/actions/workflows/build.yml"><img src="https://github.com/omc-community/omc-opencode-zen-free/actions/workflows/build.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Atamg1994/omc-opencode-zen-free-oauth/releases"><img src="https://img.shields.io/github/v/release/Atamg1994/omc-opencode-zen-free-oauth?label=release" alt="Release"></a>
+  <a href="https://github.com/Atamg1994/omc-opencode-zen-free-oauth/actions/workflows/build.yml"><img src="https://github.com/Atamg1994/omc-opencode-zen-free-oauth/actions/workflows/build.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/CLIProxyAPI-v8+-4f46e5" alt="CLIProxyAPI v8+">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
 </p>
@@ -30,7 +30,7 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-OMC OpenCode Zen Free 为 CLIProxyAPI 增加 `opencode-zen-free` provider。它使用 Zen
+OMC OpenCode Zen Free 为 CLIProxyAPI 增加 `opencode-zen-free-oauth` provider。它使用 Zen
 免费层唯一接受的公共凭证登录，发现 Zen 当前提供的免费模型，并以 OpenCode 自己的身份
 发送每个请求；无需独立进程，也无需个人 Zen API Key。
 
@@ -93,7 +93,7 @@ CPA 可以把请求路由到别处。
 - Zen 在 `[DONE]` 前关闭的流，如果已经输出内容且没有未完成的工具调用，会以普通停止
   结束，并在文本中说明被截断。
 - 每凭证并发控制。
-- 导入已有的 `"type": "opencode-zen-free"` auth 文件。
+- 导入已有的 `"type": "opencode-zen-free-oauth"` auth 文件。
 - 错误映射：共享额度用尽保持 429，身份被拒保持 403，不折叠成通用上游失败。限流同时
   说明还剩多久——上游给了 `Retry-After` 就用它，否则用免费额度 00:00 UTC 的重置时间，
   于是 CPA 会让模型休息，而不是对着已用尽的额度反复重试。
@@ -109,12 +109,12 @@ plugins:
   store-sources:
     - https://raw.githubusercontent.com/omc-community/omc-plugins/main/official.json
   configs:
-    omc-opencode-zen-free:
+    omc-opencode-zen-free-oauth:
       enabled: true
 ```
 
-然后在插件商店安装 `omc-opencode-zen-free`，在面板中打开它的登录卡片。商店与共享库
-名称是 `omc-opencode-zen-free`；CPA 凭证 provider 标识是 `opencode-zen-free`。登录、
+然后在插件商店安装 `omc-opencode-zen-free-oauth`，在面板中打开它的登录卡片。商店与共享库
+名称是 `omc-opencode-zen-free-oauth`；CPA 凭证 provider 标识是 `opencode-zen-free-oauth`。登录、
 配置、模型和错误细节见 [docs/USAGE.md](docs/USAGE.md)。
 
 推送 `v*` tag 时由 GitHub Actions 创建 release。
@@ -177,7 +177,7 @@ GOPROXY=off GOSUMDB=off go vet ./...
 
 ```sh
 cd go
-CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o ../build/omc-opencode-zen-free-oauth.so .
 ```
 
 macOS 使用 `.dylib`，Windows 使用 `.dll`。`build/` 已被 git 忽略。
@@ -185,18 +185,18 @@ macOS 使用 `.dylib`，Windows 使用 `.dll`。`build/` 已被 git 忽略。
 推送 tag 时，release workflow 构建以下产物：
 
 ```text
-omc-opencode-zen-free_<version>_linux_amd64.zip
-omc-opencode-zen-free_<version>_linux_arm64.zip
-omc-opencode-zen-free_<version>_darwin_amd64.zip
-omc-opencode-zen-free_<version>_darwin_arm64.zip
-omc-opencode-zen-free_<version>_windows_amd64.zip
-omc-opencode-zen-free_<version>_windows_arm64.zip
+omc-opencode-zen-free-oauth_<version>_linux_amd64.zip
+omc-opencode-zen-free-oauth_<version>_linux_arm64.zip
+omc-opencode-zen-free-oauth_<version>_darwin_amd64.zip
+omc-opencode-zen-free-oauth_<version>_darwin_arm64.zip
+omc-opencode-zen-free-oauth_<version>_windows_amd64.zip
+omc-opencode-zen-free-oauth_<version>_windows_arm64.zip
 checksums.txt
-omc-opencode-zen-free.omc.json
+omc-opencode-zen-free-oauth.omc.json
 ```
 
-每个压缩包根目录包含正确命名的 `omc-opencode-zen-free.so`、`.dylib` 或 `.dll`。
-`checksums.txt` 覆盖所有压缩包，插件商店下载后会校验。`omc-opencode-zen-free.omc.json`
+每个压缩包根目录包含正确命名的 `omc-opencode-zen-free-oauth.so`、`.dylib` 或 `.dll`。
+`checksums.txt` 覆盖所有压缩包，插件商店下载后会校验。`omc-opencode-zen-free-oauth.omc.json`
 是 [docs/USAGE.md](docs/USAGE.md) 所述的可选描述声明；插件发布与内嵌的是同一份字节。
 
 提交规范、测试要求和生态开发标准见 [CONTRIBUTING.md](CONTRIBUTING.md)。
