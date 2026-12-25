@@ -21,10 +21,13 @@ import (
 
 // hasEnvironment is OpenCode's own environment block: `<env>`, a
 // `Working directory:` line indented two spaces, and `</env>`. Zen's free tier
-// serves a request as OpenCode's only when a system message carries it. Another
-// agent's own block is its own text and does not count, so it stays and
-// OpenCode's follows it.
+// serves a request as OpenCode's only when the first `<env>` block its gateway
+// reads is this one. Another agent's own block (Cline's numbered one, say) is
+// not OpenCode's, so it must stay behind OpenCode's rather than ahead of it.
 var hasEnvironment = regexp.MustCompile(`<env>\r?\n {2}Working directory: [^\n]*\n[\s\S]*?<\/env>`)
+
+// anyEnvironment matches any `<env>` block, OpenCode's or another agent's.
+var anyEnvironment = regexp.MustCompile(`<env>[\s\S]*?<\/env>`)
 
 // absolutePath is how agents name a directory: an absolute POSIX path, a
 // Windows drive path, or a UNC path. Only an absolute path counts.
@@ -132,10 +135,50 @@ func withEnvironment(content any, block string) any {
 	}
 }
 
+// withEnvironmentBefore puts OpenCode's block ahead of the first `<env>` block
+// the message already carries, so Zen's gateway reads OpenCode's block first.
+func withEnvironmentBefore(content any, block string) any {
+	switch c := content.(type) {
+	case string:
+		if loc := anyEnvironment.FindStringIndex(c); loc != nil {
+			return c[:loc[0]] + block + "\n\n" + c[loc[0]:]
+		}
+		return withEnvironment(content, block)
+	case []any:
+		parts := append([]any(nil), c...)
+		for i, raw := range parts {
+			part, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			text, ok := part["text"].(string)
+			if !ok {
+				continue
+			}
+			loc := anyEnvironment.FindStringIndex(text)
+			if loc == nil {
+				continue
+			}
+			copied := make(map[string]any, len(part))
+			for k, v := range part {
+				copied[k] = v
+			}
+			copied["text"] = text[:loc[0]] + block + "\n\n" + text[loc[0]:]
+			parts[i] = copied
+			return parts
+		}
+		return append([]any{map[string]any{"type": "text", "text": block}}, parts...)
+	default:
+		return withEnvironment(content, block)
+	}
+}
+
 // addEnvironment puts OpenCode's block in the agent's own system message, so the
 // prompt stays one system message and its cache holds. A chat that has no
 // system message gets one first. A prompt that already carries OpenCode's block
-// goes as it is.
+// first goes as it is; another agent's `<env>` block ahead of it would make
+// Zen's gateway answer 429 FreeUsageLimitError, so OpenCode's block is put in
+// front of that one instead.
 func addEnvironment(chat map[string]any) {
 	messages, _ := chat["messages"].([]any)
 	var system []map[string]any
@@ -144,12 +187,28 @@ func addEnvironment(chat map[string]any) {
 			system = append(system, m)
 		}
 	}
-	for _, m := range system {
-		if hasEnvironment.MatchString(textOf(m["content"])) {
-			return
+	firstEnv := -1
+	firstIsOwn := false
+	for i, m := range system {
+		text := textOf(m["content"])
+		env := anyEnvironment.FindStringIndex(text)
+		if env == nil {
+			continue
 		}
+		firstEnv = i
+		own := hasEnvironment.FindStringIndex(text)
+		firstIsOwn = own != nil && own[0] == env[0]
+		break
+	}
+	if firstEnv >= 0 && firstIsOwn {
+		return
 	}
 	block := environmentBlock(firstNonEmpty(statedDirectory(chat), homeDirectory()))
+	if firstEnv >= 0 {
+		target := system[firstEnv]
+		target["content"] = withEnvironmentBefore(target["content"], block)
+		return
+	}
 	if len(system) > 0 {
 		first := system[0]
 		first["content"] = withEnvironment(first["content"], block)

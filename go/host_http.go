@@ -26,6 +26,12 @@ type transportError struct{ cause string }
 func (e *transportError) Error() string { return e.cause }
 
 func (s cpaSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+	// Zen's free gateway fingerprints the TLS handshake of chat requests, so
+	// those go over the plugin's own Bun-shaped connection instead of the
+	// host's stock Go HTTP client.
+	if isZenChatURL(req.URL) {
+		return doZenChat(req)
+	}
 	var out pluginapi.HTTPResponse
 	err := hostRPC("host.http.do", map[string]any{"host_callback_id": s.callbackID, "request": req}, &out)
 	if err != nil {

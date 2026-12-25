@@ -75,6 +75,41 @@ func TestAddEnvironmentPutsASystemMessageFirst(t *testing.T) {
 	}
 }
 
+func TestAddEnvironmentPutsOpenCodesBlockBeforeAForeignEnvBlock(t *testing.T) {
+	foreign := "Environment you are running in:\n<env>\n1. Platform: win32\n4. Working Directory: c:\\work\n</env>\n\nrest"
+	chat := map[string]any{"messages": []any{
+		map[string]any{"role": "system", "content": "You are Cline.\n\n" + foreign},
+		map[string]any{"role": "user", "content": "hi"},
+	}}
+	addEnvironment(chat)
+	text := textOf(chat["messages"].([]any)[0].(map[string]any)["content"])
+	own := hasEnvironment.FindStringIndex(text)
+	any := anyEnvironment.FindStringIndex(text)
+	if own == nil || any == nil || own[0] != any[0] {
+		t.Fatalf("OpenCode block is not the first <env> block: %q", text)
+	}
+	if !strings.Contains(text, "4. Working Directory: c:\\work") {
+		t.Fatalf("the foreign block was dropped: %q", text)
+	}
+}
+
+func TestAddEnvironmentHandlesForeignBlockInContentParts(t *testing.T) {
+	foreign := "<env>\n1. Platform: win32\n</env>"
+	chat := map[string]any{"messages": []any{
+		map[string]any{"role": "system", "content": []any{
+			map[string]any{"type": "text", "text": "prompt\n\n" + foreign},
+		}},
+		map[string]any{"role": "user", "content": "hi"},
+	}}
+	addEnvironment(chat)
+	text := textOf(chat["messages"].([]any)[0].(map[string]any)["content"])
+	own := hasEnvironment.FindStringIndex(text)
+	any := anyEnvironment.FindStringIndex(text)
+	if own == nil || any == nil || own[0] != any[0] {
+		t.Fatalf("OpenCode block is not the first <env> block: %q", text)
+	}
+}
+
 func TestOpencodeIDHasTheShapeZenChecks(t *testing.T) {
 	id := opencodeID("ses", true, timeForTest())
 	if !strings.HasPrefix(id, "ses_") || len(id) != 4+12+14 {

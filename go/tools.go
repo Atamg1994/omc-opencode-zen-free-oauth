@@ -38,14 +38,14 @@ type toolPolicy struct {
 	renamed map[string]string
 }
 
-// coreToolNames are the five stand-ins OpenCode 2 expects a request to carry.
+// coreToolNames are the stand-ins OpenCode 2 expects a request to carry.
 // An agent's own tool of the same name is left as it is.
 var coreToolNames = map[string]bool{"bash": true, "edit": true, "glob": true, "grep": true, "read": true, "shell": true, "write": true}
 
-// normalizeTools makes the request the one Zen serves: the five core tools are
-// present, and every agent tool is sent under a neutral alias (tool_0, tool_1,
-// ...) so no vendor-side name filter can refuse a tool or an MCP server. The
-// policy maps each alias back to the agent's own name when the reply arrives.
+// normalizeTools makes the request the one Zen serves: the core OpenCode tools
+// are present, and every agent tool is sent under a neutral alias (tool_0,
+// tool_1, ...) so no vendor-side name filter can refuse a tool or an MCP server.
+// The policy maps each alias back to the agent's own name when the reply arrives.
 func normalizeTools(chat map[string]any) (toolPolicy, error) {
 	if raw, present := chat["tools"]; present && raw != nil {
 		if _, ok := raw.([]any); !ok {
@@ -109,7 +109,7 @@ func coreToolDefinition(name, parameter string) map[string]any {
 
 // renameAllTools gives every agent-declared tool a neutral alias (tool_0,
 // tool_1, ...) and answers the reverse map, each alias to the agent's own
-// name. The five core stand-ins keep their names. Past calls, tool_choice and
+// name. The core stand-ins keep their names. Past calls, tool_choice and
 // function_call are renamed too, so a tool loop stays one conversation the
 // model can follow.
 func renameAllTools(chat map[string]any, declared map[string]bool) map[string]string {

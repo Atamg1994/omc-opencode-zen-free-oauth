@@ -50,8 +50,8 @@ type requestPlan struct {
 }
 
 // prepareRequest turns an OpenAI chat completion into the request OpenCode 2
-// sends Zen: the five core tools, OpenCode's environment block, its session and
-// project ids, and its headers in its own order.
+// sends Zen: the core OpenCode tools, OpenCode's environment block, its session
+// and project ids, and its headers in its own order.
 func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPlan, error) {
 	var plan requestPlan
 	c, err := resolveCredential(req.StorageJSON, sender)
@@ -196,6 +196,25 @@ type hostReadResponse struct {
 }
 
 func readHostStream(id string) (hostReadResponse, error) {
+	if ls := lookupLocalStream(id); ls != nil {
+		select {
+		case <-ls.closed:
+			return hostReadResponse{}, &transportError{cause: "client closed"}
+		default:
+		}
+		select {
+		case r, ok := <-ls.chunks:
+			if !ok {
+				return hostReadResponse{Done: true}, nil
+			}
+			if r.Error != "" {
+				return hostReadResponse{}, &transportError{cause: r.Error}
+			}
+			return r, nil
+		case <-ls.closed:
+			return hostReadResponse{}, &transportError{cause: "client closed"}
+		}
+	}
 	var r hostReadResponse
 	if err := hostRPC("host.http.stream_read", map[string]any{"stream_id": id}, &r); err != nil {
 		return r, &transportError{cause: err.Error()}
@@ -207,6 +226,9 @@ func readHostStream(id string) (hostReadResponse, error) {
 }
 
 func closeHostStream(id string) {
+	if closeLocalStream(id) {
+		return
+	}
 	_ = hostRPC("host.http.stream_close", map[string]any{"stream_id": id}, nil)
 }
 
@@ -264,9 +286,7 @@ var (
 )
 
 func openUpstreamStream(plan requestPlan, callbackID string) (hostStreamResponse, error) {
-	var response hostStreamResponse
-	err := hostRPC("host.http.do_stream", map[string]any{"host_callback_id": callbackID, "request": plan.HTTP}, &response)
-	return response, err
+	return openZenStream(plan.HTTP)
 }
 
 // streamPump copies one Zen event stream into the host stream. A frame is
