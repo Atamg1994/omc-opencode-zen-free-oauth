@@ -38,6 +38,11 @@ The plugin is developed and maintained as part of the
 [Oh-My-CPA](https://github.com/WizisCool/oh-my-cpa) ecosystem, the self-hosted
 control plane and usage console for CLIProxyAPI.
 
+> **Personal OAuth fork (`v0.1.5`)**: this fork signs in with a personal OpenCode
+> account through the desktop device flow and sends OpenCode Desktop 2.6.7
+> headers instead of the shared `Bearer public` credential. See
+> [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
+
 ## One public identity, no key
 
 Zen's free tier is not a paid plan and has no account-specific key. Every

@@ -1,0 +1,63 @@
+# Changelog
+
+## v0.1.5 — personal OAuth + OpenCode Desktop 2.6.7 emulation
+
+Форк плагина `omc-opencode-zen-free` для CLIProxyAPI / EasyCLIProxyAPI.
+Заменяет общий публичный токен `Bearer public` на личный OAuth-токен аккаунта
+OpenCode и приводит исходящие запросы к точному виду OpenCode Desktop 2.6.7.
+
+### Авторизация
+
+- Полностью убран зашитый `Bearer public`.
+- Встроенный OAuth device-flow OpenCode:
+  - `POST https://opencode.ai/console/auth/device/code` с `client_id: "opencode-desktop"`
+    и `supports_org_scope: true`;
+  - ссылка входа в формате десктопа:
+    `https://opencode.ai/console/device?user_code=XXXX-XXXX&client_id=opencode-desktop&return_window=<28 base62>`;
+  - опрос `auth/device/token` (`grant_type=urn:ietf:params:oauth:grant-type:device_code`).
+- Хранение и чтение токена: SQLite `~/.local/share/opencode/opencode.db`
+  (`credential`, `integration_id='opencode'`), `auth.json`, env
+  `OPENCODE_ACCESS_TOKEN` / `OPENCODE_REFRESH_TOKEN`, либо явный `auth_file`.
+- Автоматический refresh `access_token` по `refresh_token` с `sync.Mutex` и
+  атомарной перезаписью хранилища (временный файл + `os.Rename`), запас 60 с до
+  истечения (`expires` в миллисекундах).
+- Убрана привязка к единственному публичному аккаунту при входе/инициализации.
+
+### Заголовки OpenCode Desktop 2.6.7
+
+- `User-Agent: opencode/latest/2.6.7/desktop` (версия берётся из
+  `opencode_version`, по умолчанию `2.6.7`).
+- `x-opencode-client: desktop`
+- `x-opencode-session: ses_<26 alnum>` (стабильный на беседу/контекст)
+- `Accept: */*`
+- `Content-Type: application/json`
+- Тело запроса сжимается gzip, добавляется `Content-Encoding: gzip` (как у
+  десктопа).
+- Запросы к `https://opencode.ai` идут через uTLS с Bun ClientHello (HTTP/1.1,
+  фиксированный порядок заголовков OpenCode).
+
+### Тело запроса и инструменты
+
+- В системное сообщение обязательно вставляется `<env>`-блок OpenCode с
+  `Working directory: ...` — перед первым чужим `<env>`-блоком агента.
+- В `tools` всегда присутствует обязательный набор ядра OpenCode:
+  `bash`, `edit`, `glob`, `grep`, `read`, `shell`, `write` (заглушки, если агент
+  их не прислал).
+- Все инструменты агента (кроме ядра) на время запроса переименовываются в
+  нейтральные `tool_0`, `tool_1`, ...; при разборе ответа имена возвращаются
+  обратно — и в потоковом SSE, и в non-stream `completion()`.
+- `stream: true` отправляется всегда, даже если клиент запросил non-stream.
+
+### Обрывы SSE и `inference_failed`
+
+- Если upstream закрывает соединение (EOF) после полезного текста или
+  tool-call, но до `data: [DONE]`, поток корректно завершается синтетическим
+  `finish_reason: "stop"` (или `"tool_calls"`) и `[DONE]`.
+- Ошибка прокси возвращается только если поток оборвался полностью пустым.
+- В `completion()` (non-stream) отсутствие `[DONE]` при накопленном тексте или
+  валидном tool-call не считается ошибкой.
+
+### Сборка
+
+- `c-shared` (`CGO_ENABLED=1`) для Windows amd64, Linux amd64 (Debian) и
+  Linux arm64 (Debian/Android), кросс-сборка через zig.

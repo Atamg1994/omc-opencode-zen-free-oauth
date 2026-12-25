@@ -20,7 +20,7 @@ func callbackSender(id string) httpSender {
 	return cpaSender{callbackID: id}
 }
 
-var pluginVersion = "0.1.4"
+var pluginVersion = "0.1.5"
 
 type rpcAuthStart struct {
 	pluginapi.AuthLoginStartRequest
