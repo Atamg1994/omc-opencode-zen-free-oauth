@@ -6,7 +6,7 @@
       "name": "OpenCode Zen Free OAuth",
       "description": "OpenCode Zen free-model provider for CLIProxyAPI with personal OpenCode OAuth device-flow sign-in, OpenCode Desktop 2.6.7 request emulation, agent tool-name aliasing, and graceful SSE EOF handling.",
       "author": "Atamg1994",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "repository": "https://github.com/Atamg1994/omc-opencode-zen-free-oauth",
       "logo": "https://raw.githubusercontent.com/Atamg1994/omc-opencode-zen-free-oauth/main/assets/logo.png",
       "homepage": "https://github.com/Atamg1994/omc-opencode-zen-free-oauth",

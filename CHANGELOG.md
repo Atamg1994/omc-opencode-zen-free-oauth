@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.2 — credential `proxy_url` support
 
 - Requests follow the credential's `proxy_url`, then CPA's global proxy. Chat
   requests used to connect to opencode.ai directly, and model discovery and token
