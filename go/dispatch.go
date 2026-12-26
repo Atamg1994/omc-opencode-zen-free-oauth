@@ -13,11 +13,11 @@ import (
 // callbackSender answers nil when a host gave no callback id (for example a
 // bare RPC test), so flows fall back to local material instead of failing a
 // transport call.
-func callbackSender(id string) httpSender {
+func callbackSender(id, proxy string) httpSender {
 	if strings.TrimSpace(id) == "" {
 		return nil
 	}
-	return cpaSender{callbackID: id}
+	return cpaSender{callbackID: id, proxy: proxy}
 }
 
 var pluginVersion = "0.2.1"
@@ -133,15 +133,15 @@ func handleMethod(method string, raw []byte) (any, error) {
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		setAuthDir(r.Host.AuthDir)
+		noteHost(r.Host)
 		return parseAuth(r), nil
 	case "auth.login.start":
 		var r rpcAuthStart
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		setAuthDir(r.Host.AuthDir)
-		v, err := startLoginWithSender(r.AuthLoginStartRequest, callbackSender(r.CallbackID))
+		noteHost(r.Host)
+		v, err := startLoginWithSender(r.AuthLoginStartRequest, callbackSender(r.CallbackID, ""))
 		if err != nil {
 			return nil, pluginabi.NewError("auth_error", err.Error(), 400)
 		}
@@ -151,15 +151,15 @@ func handleMethod(method string, raw []byte) (any, error) {
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		setAuthDir(r.Host.AuthDir)
-		return pollLoginWithSender(r.AuthLoginPollRequest, callbackSender(r.CallbackID))
+		noteHost(r.Host)
+		return pollLoginWithSender(r.AuthLoginPollRequest, callbackSender(r.CallbackID, ""))
 	case "auth.refresh":
 		var r rpcAuthRefresh
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		setAuthDir(r.Host.AuthDir)
-		return refreshCredentialWithSender(r.AuthRefreshRequest, callbackSender(r.CallbackID))
+		noteHost(r.Host)
+		return refreshCredentialWithSender(r.AuthRefreshRequest, callbackSender(r.CallbackID, credentialProxy(r.Metadata, r.StorageJSON)))
 	case "management.register":
 		return map[string]any{"resources": []map[string]any{
 			{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},
@@ -179,8 +179,8 @@ func handleMethod(method string, raw []byte) (any, error) {
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		setAuthDir(r.Host.AuthDir)
-		v, err := modelsForAuth(r.AuthModelRequest, cpaSender{callbackID: r.CallbackID})
+		noteHost(r.Host)
+		v, err := modelsForAuth(r.AuthModelRequest, cpaSender{callbackID: r.CallbackID, proxy: credentialProxy(r.Metadata, r.StorageJSON)})
 		if err != nil {
 			return nil, pluginabi.NewError("model_error", err.Error(), 502)
 		}
@@ -192,7 +192,7 @@ func handleMethod(method string, raw []byte) (any, error) {
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		setAuthDir(r.Host.AuthDir)
+		noteHost(r.Host)
 		return quotaFetch(r.QuotaFetchRequest)
 	case "quota.reset":
 		return quotaReset()
@@ -201,13 +201,13 @@ func handleMethod(method string, raw []byte) (any, error) {
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		return execute(r.ExecutorRequest, cpaSender{callbackID: r.CallbackID})
+		return execute(r.ExecutorRequest, cpaSender{callbackID: r.CallbackID, proxy: credentialProxy(r.AuthMetadata, r.StorageJSON)})
 	case "executor.execute_stream":
 		var r rpcExecution
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		return executeStream(r.ExecutorRequest, r.CallbackID, r.StreamID, cpaSender{callbackID: r.CallbackID})
+		return executeStream(r.ExecutorRequest, r.CallbackID, r.StreamID, cpaSender{callbackID: r.CallbackID, proxy: credentialProxy(r.AuthMetadata, r.StorageJSON)})
 	case "executor.count_tokens":
 		return countTokens()
 	case "executor.http_request":
@@ -215,6 +215,16 @@ func handleMethod(method string, raw []byte) (any, error) {
 	default:
 		return nil, pluginabi.NewError("unknown_method", "unknown plugin method", http.StatusNotImplemented)
 	}
+}
+
+// noteHost keeps what later calls need from the host configuration. A host always
+// names its auth directory, so a summary without one was not filled in.
+func noteHost(host pluginapi.HostConfigSummary) {
+	if host.AuthDir == "" {
+		return
+	}
+	setAuthDir(host.AuthDir)
+	setHostProxy(host.ProxyURL)
 }
 
 // setAuthDir records where CPA keeps auth material, for the persisted model list.

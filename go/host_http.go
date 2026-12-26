@@ -16,7 +16,12 @@ type httpSender interface {
 	Do(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error)
 }
 
-type cpaSender struct{ callbackID string }
+// cpaSender sends through the host. proxy is the credential's own proxy: the
+// host's callback only follows the global one, so the plugin applies it itself.
+type cpaSender struct {
+	callbackID string
+	proxy      string
+}
 
 // transportError keeps what the host said about a request that never got an
 // answer. The cause is the difference between a caller that went away, a host
@@ -30,7 +35,10 @@ func (s cpaSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error)
 	// those go over the plugin's own Bun-shaped connection instead of the
 	// host's stock Go HTTP client.
 	if isZenChatURL(req.URL) {
-		return doZenChat(req)
+		return doZenChat(req, effectiveProxy(s.proxy))
+	}
+	if s.proxy != "" {
+		return doThroughProxy(req, s.proxy)
 	}
 	var out pluginapi.HTTPResponse
 	err := hostRPC("host.http.do", map[string]any{"host_callback_id": s.callbackID, "request": req}, &out)
@@ -42,7 +50,8 @@ func (s cpaSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error)
 
 // directSender talks to OpenCode over the plugin's own Bun-shaped TLS
 // connection. Work that outlives the RPC that started it (the background
-// device-flow watcher) has no host callback to borrow, so it uses this.
+// device-flow watcher) has no host callback to borrow, so it uses this. No
+// credential exists yet, so it follows CPA's global proxy.
 type directSender struct{}
 
 func (directSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
@@ -52,7 +61,7 @@ func (directSender) Do(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error
 	if req.Headers.Get("User-Agent") == "" {
 		req.Headers.Set("User-Agent", userAgent(getConfig().OpenCodeVersion))
 	}
-	return doZenChat(req)
+	return doZenChat(req, hostProxy())
 }
 
 // transportFailure maps a request that got no answer onto the status a client

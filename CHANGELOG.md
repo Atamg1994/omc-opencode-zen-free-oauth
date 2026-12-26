@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Requests follow the credential's `proxy_url`, then CPA's global proxy. Chat
+  requests used to connect to opencode.ai directly, and model discovery and token
+  refresh only followed the global proxy.
+
 ## v0.2.1 — Android device-flow sign-in and email identities
 
 - The plugin finishes a device sign-in on its own: a background watcher polls
