@@ -47,6 +47,7 @@ type requestPlan struct {
 	Model      zenModel
 	Policy     toolPolicy
 	Credential credential
+	Proxy      string
 }
 
 // prepareRequest turns an OpenAI chat completion into the request OpenCode 2
@@ -114,6 +115,7 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 		Model:      m,
 		Policy:     policy,
 		Credential: c,
+		Proxy:      effectiveProxy(credentialProxy(req.AuthMetadata, req.StorageJSON)),
 	}, nil
 }
 
@@ -286,7 +288,7 @@ var (
 )
 
 func openUpstreamStream(plan requestPlan, callbackID string) (hostStreamResponse, error) {
-	return openZenStream(plan.HTTP)
+	return openZenStream(plan.HTTP, plan.Proxy)
 }
 
 // streamPump copies one Zen event stream into the host stream. A frame is

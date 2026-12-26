@@ -64,11 +64,9 @@ func zenHost(rawURL string) string {
 	return "opencode.ai"
 }
 
-func dialZen(rawURL string) (net.Conn, error) {
+func dialZen(rawURL, proxyURL string) (net.Conn, error) {
 	host := zenHost(rawURL)
-	addr := host + ":443"
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-	raw, err := dialer.Dial("tcp", addr)
+	raw, err := dialThrough(proxyURL, host+":443")
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +79,7 @@ func dialZen(rawURL string) (net.Conn, error) {
 		raw.Close()
 		return nil, err
 	}
-	_ = raw.SetDeadline(time.Now().Add(15 * time.Second))
+	_ = raw.SetDeadline(time.Now().Add(zenDialTimeout))
 	if err := uconn.Handshake(); err != nil {
 		raw.Close()
 		return nil, err
@@ -144,9 +142,9 @@ func isZenChatURL(rawURL string) bool {
 // doZenChat sends one non-streaming chat request over the Bun-shaped TLS
 // connection. The body is still streamed by Zen, so it is read to the end here
 // and handed to aggregateStream by execute.
-func doZenChat(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+func doZenChat(req pluginapi.HTTPRequest, proxyURL string) (pluginapi.HTTPResponse, error) {
 	var out pluginapi.HTTPResponse
-	conn, err := dialZen(req.URL)
+	conn, err := dialZen(req.URL, proxyURL)
 	if err != nil {
 		return out, &transportError{cause: err.Error()}
 	}
@@ -219,9 +217,9 @@ func closeLocalStream(id string) bool {
 
 // openZenStream opens the upstream chat stream over the Bun-shaped TLS
 // connection and exposes its body through the local stream registry.
-func openZenStream(req pluginapi.HTTPRequest) (hostStreamResponse, error) {
+func openZenStream(req pluginapi.HTTPRequest, proxyURL string) (hostStreamResponse, error) {
 	var out hostStreamResponse
-	conn, err := dialZen(req.URL)
+	conn, err := dialZen(req.URL, proxyURL)
 	if err != nil {
 		return out, &transportError{cause: err.Error()}
 	}

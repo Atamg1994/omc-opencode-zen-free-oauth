@@ -169,6 +169,16 @@ version is never taken.
 other provider serves a model: naming an id here keeps CPA from routing it to the
 free tier at all.
 
+### Proxy
+
+Every request made for a credential (chat, model discovery, token refresh)
+follows CPA's own order: the `proxy_url` of the credential's auth file, then CPA's
+global proxy, then a direct connection. `http`, `https`, `socks5` and `socks5h`
+proxies are supported, and `direct` bypasses the global proxy. A proxy that is
+invalid or refuses the connection fails the request; the plugin never falls back
+to a direct connection. Device sign-in has no credential yet, so it uses the
+global proxy.
+
 ## Models and routing
 
 The plugin discovers Zen's current free models on start and at most once a minute.
